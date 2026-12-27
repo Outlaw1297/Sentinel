@@ -31,11 +31,9 @@ New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
 $excludeDirs = @("venv", "logs", "dist", "__pycache__", ".pytest_cache", "tests")
 $excludeFiles = @("config.json", "config.json.tmp", "watcher.lock", "watcher-status.json")
-$excludeScriptPatterns = @(
-    "dump-*.ps1", "probe-*.ps1", "inspect-*.ps1", "find-*.ps1",
-    "discover-*.ps1", "extract-*.ps1", "check-sessions.ps1", "tail-*.ps1",
-    "test-pausebot-reflection.ps1"
-)
+$excludeScriptPatterns = @(Get-Content (Join-Path $MonitorRoot "build\dev-scripts.txt") |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -and -not $_.StartsWith("#") })
 
 Get-ChildItem $MonitorRoot -Force | ForEach-Object {
     if ($excludeDirs -contains $_.Name) { return }
@@ -53,8 +51,6 @@ if (Test-Path $scriptsStage) {
         Get-ChildItem $scriptsStage -Filter $pattern -File -ErrorAction SilentlyContinue |
             Remove-Item -Force
     }
-    Get-ChildItem $scriptsStage -Filter "probe-*.py" -File -ErrorAction SilentlyContinue |
-        Remove-Item -Force
 }
 
 if (-not (Test-Path $destRoot)) {

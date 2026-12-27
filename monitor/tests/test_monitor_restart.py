@@ -102,6 +102,32 @@ def test_elevate_skips_when_already_admin(monkeypatch):
     popen.assert_not_called()
 
 
+def test_restart_script_prefers_install_copy(monkeypatch, tmp_path: Path):
+    install = tmp_path / "install"
+    bundled = install / "_internal" / "scripts"
+    for folder in (install / "scripts", bundled):
+        folder.mkdir(parents=True)
+        (folder / "restart-headless.ps1").write_text("# stub", encoding="utf-8")
+    monkeypatch.setattr(restart, "get_install_root", lambda: install)
+    monkeypatch.setattr(restart, "get_scripts_dir", lambda: bundled)
+
+    assert restart.find_restart_script() == install / "scripts" / "restart-headless.ps1"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process flags only")
+def test_restart_script_is_not_spawned_detached(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(restart, "get_install_root", lambda: tmp_path)
+    monkeypatch.setattr(restart, "_append_restart_log", lambda message: None)
+    popen = MagicMock(return_value=MagicMock(pid=1))
+    monkeypatch.setattr(restart.subprocess, "Popen", popen)
+
+    restart._spawn_restart_script(tmp_path / "restart-headless.ps1", [], "test")
+
+    flags = popen.call_args.kwargs["creationflags"]
+    assert flags & restart.subprocess.CREATE_NO_WINDOW
+    assert not flags & restart.subprocess.DETACHED_PROCESS
+
+
 def test_restart_api_alias_and_success(client, tmp_path: Path, monkeypatch):
     scripts = tmp_path / "scripts"
     scripts.mkdir()

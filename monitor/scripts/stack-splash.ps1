@@ -1,4 +1,4 @@
-# Sentinel stack startup splash — custom-painted UI matching brand splash design.
+# Sentinel stack startup splash - custom-painted UI matching brand splash design.
 
 param(
     [switch]$Elevated

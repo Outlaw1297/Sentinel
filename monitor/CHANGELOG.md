@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.10 — 2026-12-27
+
+- The setup wizard and installer scripts load again in Windows PowerShell.
+- The dashboard restart button starts the restart script from the install folder.
+- Release builds leave out development probe scripts.
+
 ## 0.2.9 — 2026-12-27
 
 ### Frostguard channels

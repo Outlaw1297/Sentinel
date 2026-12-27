@@ -359,7 +359,7 @@ if ($script:ActiveProvider -eq "frostguard") {
 
 while ($true) {
     $presence = if (Get-Command Get-GnBotsPresenceSnapshot -ErrorAction SilentlyContinue) {
-        # Re-resolve API URL each poll — GnBots may bind 5509+ when 5508 is busy.
+        # Re-resolve API URL each poll - GnBots may bind 5509+ when 5508 is busy.
         $resolvedApi = if (Get-Command Get-GnBotsApiUrl -ErrorAction SilentlyContinue) {
             Get-GnBotsApiUrl
         } else {

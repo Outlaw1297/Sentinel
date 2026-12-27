@@ -96,8 +96,15 @@ $scriptsOut = Join-Path $OutputDir "scripts"
 if (-not (Test-Path $scriptsOut)) {
     New-Item -ItemType Directory -Path $scriptsOut -Force | Out-Null
 }
+$devScriptPatterns = @(Get-Content (Join-Path $BuildDir "dev-scripts.txt") |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -and -not $_.StartsWith("#") })
 Get-ChildItem (Join-Path $MonitorRoot "scripts") -File |
     Where-Object { $_.Extension -in @(".ps1", ".py", ".bat") } |
+    Where-Object {
+        $scriptName = $_.Name
+        -not ($devScriptPatterns | Where-Object { $scriptName -like $_ })
+    } |
     ForEach-Object { Copy-Item $_.FullName $scriptsOut -Force }
 
 foreach ($extra in @("VERSION")) {

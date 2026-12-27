@@ -109,7 +109,7 @@ function Add-PathBrowseButton {
         [string]$Kind
     )
     $browse = New-Object System.Windows.Forms.Button
-    $browse.Text = "Browse…"
+    $browse.Text = "Browse..."
     $browse.Location = New-Object System.Drawing.Point 450, $Top
     $browse.Width = 90
     # GetNewClosure captures $Box/$form. A bare scriptblock looks them up later,
@@ -233,14 +233,14 @@ function Show-Step {
             $btnNext.Text = "Next"
         }
         4 {
-            $controls.Add((New-Label "LDPlayer install (optional — leave blank to use GnBots config)" 24))
+            $controls.Add((New-Label "LDPlayer install (optional - leave blank to use GnBots config)" 24))
             $ldBox = New-TextBox $script:ldPath 56 410
             $controls.Add($ldBox)
             $controls.Add((Add-PathBrowseButton -Box $ldBox -Top 78 -Kind folder))
             $btnNext.Text = "Next"
         }
         5 {
-            $controls.Add((New-Label "LDPlayer backup folder (.ldbk) — optional" 24))
+            $controls.Add((New-Label "LDPlayer backup folder (.ldbk) - optional" 24))
             $bakBox = New-TextBox $script:backupsDir 56 410
             $controls.Add($bakBox)
             $controls.Add((Add-PathBrowseButton -Box $bakBox -Top 78 -Kind folder))

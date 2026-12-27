@@ -1,0 +1,26 @@
+# Development-only files in monitor/scripts that release builds leave out.
+api-quick-status.ps1
+check-sessions.ps1
+discover-*.ps1
+dump-*.ps1
+extract-*.ps1
+find-*.ps1
+generate_browser_icons.py
+gnbots-wait-ready.ps1
+inspect-*.ps1
+package-release.ps1
+poll_restore.py
+probe-*.ps1
+probe-*.py
+probe_*.py
+repro_*.py
+run-api-smoke.ps1
+run-elevation-matrix.ps1
+run-manual-uac-checklist.ps1
+run-qa-checklist.ps1
+smoke-update-release.ps1
+state-machine-dump.txt
+tail-*.ps1
+test-pausebot-reflection.ps1
+watch-visible-windows.ps1
+watch_*.py

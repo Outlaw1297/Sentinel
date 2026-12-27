@@ -31,9 +31,11 @@ def _append_restart_log(message: str) -> None:
 
 
 def find_restart_script() -> Path | None:
+    # The script resolves config, logs, and Sentinel.exe from its parent folder,
+    # so the install copy must win over the PyInstaller _internal bundle.
     candidates = [
-        get_scripts_dir() / "restart-headless.ps1",
         get_install_root() / "scripts" / "restart-headless.ps1",
+        get_scripts_dir() / "restart-headless.ps1",
     ]
     for path in candidates:
         if path.is_file():
@@ -55,8 +57,9 @@ def _spawn_restart_script(script: Path, extra_args: list[str], log_label: str) -
     creationflags = 0
     if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
         creationflags |= subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-    if hasattr(subprocess, "DETACHED_PROCESS"):
-        creationflags |= subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+    # powershell.exe exits without running the script under DETACHED_PROCESS.
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+        creationflags |= subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
     command = [
         "powershell.exe",
         "-NoProfile",

@@ -1,4 +1,4 @@
-# Launch Sentinel monitor — frozen exe or dev venv.
+# Launch Sentinel monitor - frozen exe or dev venv.
 
 param(
     [switch]$Quiet

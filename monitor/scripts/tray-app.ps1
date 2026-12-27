@@ -1,4 +1,4 @@
-# Sentinel system tray icon (native Windows — no Python packages required).
+# Sentinel system tray icon (native Windows - no Python packages required).
 
 param()
 

@@ -79,7 +79,7 @@ if ($LaunchWizard) {
         Write-Host "Launching desktop Setup Wizard ..."
         & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $wizard
     } elseif (Test-SetupComplete) {
-        Write-Host "Setup already complete — skipping wizard."
+        Write-Host "Setup already complete - skipping wizard."
     }
 } else {
     Write-Host "Recommended: run Setup Wizard.bat for guided first-time configuration."

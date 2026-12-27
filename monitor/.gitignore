@@ -12,3 +12,4 @@ elevated-tasks-status.json
 elevated-tasks-last-attempt.txt
 .env
 *.local.json
+update-backup-*/

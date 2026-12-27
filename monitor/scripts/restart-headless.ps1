@@ -38,7 +38,9 @@ function Invoke-MonitorScript {
 
 Write-StackLog "Tray restart requested (admin=$(Test-IsAdmin))."
 
-$FrostguardScript = Join-Path $PSScriptRoot "frostguard-process.ps1"
+$InstallScripts = Join-Path $MonitorRoot "scripts"
+if (-not (Test-Path $InstallScripts)) { $InstallScripts = $PSScriptRoot }
+$FrostguardScript = Join-Path $InstallScripts "frostguard-process.ps1"
 if (Test-Path $FrostguardScript) {
     try {
         $marked = & $FrostguardScript -Action MarkRestartIfRunning | ConvertFrom-Json
@@ -52,7 +54,7 @@ if (Test-Path $FrostguardScript) {
 }
 
 if (Test-IsAdmin) {
-    $stopTrayScript = Join-Path $PSScriptRoot "stop-tray.ps1"
+    $stopTrayScript = Join-Path $InstallScripts "stop-tray.ps1"
     Invoke-MonitorScript -ScriptPath $stopTrayScript -ScriptArgs @("-Quiet") | Out-Null
 }
 

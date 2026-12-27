@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for Sentinel monitor (onedir release layout)."""
 
+import fnmatch
 import sys
 from pathlib import Path
 
@@ -12,13 +13,26 @@ monitor_root = _spec_dir.parent
 icon_path = _spec_dir / "sentinel.ico"
 icon_arg = str(icon_path) if icon_path.is_file() else None
 
+_dev_patterns = [
+    line.strip()
+    for line in (_spec_dir / "dev-scripts.txt").read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.startswith("#")
+]
+_release_scripts = [
+    (str(path), "scripts")
+    for path in sorted((monitor_root / "scripts").iterdir())
+    if path.is_file()
+    and path.suffix.lower() in {".ps1", ".py", ".bat"}
+    and not any(fnmatch.fnmatch(path.name, pattern) for pattern in _dev_patterns)
+]
+
 a = Analysis(
     [str(monitor_root / "app.py")],
     pathex=[str(monitor_root)],
     binaries=[],
     datas=[
         (str(monitor_root / "static"), "static"),
-        (str(monitor_root / "scripts"), "scripts"),
+        *_release_scripts,
         (str(monitor_root / "config.example.json"), "."),
         (str(monitor_root / "VERSION"), "."),
     ],
