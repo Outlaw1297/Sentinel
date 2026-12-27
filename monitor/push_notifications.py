@@ -257,17 +257,33 @@ def _iter_recent_log_lines(config: dict[str, Any], *, max_lines: int = 120) -> l
     return tail_raw_lines_from_paths(log_paths, max_lines)
 
 
+def _using_frostguard(config: dict[str, Any]) -> bool:
+    try:
+        from bot_backend import detect_bot_provider
+
+        return detect_bot_provider(config) == "frostguard"
+    except Exception:  # noqa: BLE001
+        return str(config.get("bot_provider") or "").strip().lower() == "frostguard"
+
+
+def _read_frostguard_push_rows(config: dict[str, Any], *, max_lines: int) -> list[dict[str, str]]:
+    from frostguard_logs import collect_frostguard_push_rows
+
+    return collect_frostguard_push_rows(config, max_files=8, max_lines=max_lines)
+
+
 def _read_recent_alert_logs(config: dict[str, Any]) -> tuple[dict[str, str] | None, dict[str, str] | None]:
-    log_file = resolve_today_log_path(resolve_gnbots_root(config))
-    log_name = log_file.name if log_file else None
-    parsed: list[dict[str, str]] = []
-    for line in _iter_recent_log_lines(config, max_lines=80):
-        row = parse_log_alert_line(line)
-        if not row or row["level"] not in {"ERROR", "WARN"}:
-            continue
-        if not should_push_log_alert(row):
-            continue
-        parsed.append(row)
+    if _using_frostguard(config):
+        parsed = _read_frostguard_push_rows(config, max_lines=80)
+    else:
+        parsed = []
+        for line in _iter_recent_log_lines(config, max_lines=80):
+            row = parse_log_alert_line(line)
+            if not row or row["level"] not in {"ERROR", "WARN"}:
+                continue
+            if not should_push_log_alert(row):
+                continue
+            parsed.append(row)
 
     latest_error = next((row for row in reversed(parsed) if row.get("level") == "ERROR"), None)
     latest_warn = next((row for row in reversed(parsed) if row.get("level") == "WARN"), None)
@@ -275,9 +291,27 @@ def _read_recent_alert_logs(config: dict[str, Any]) -> tuple[dict[str, str] | No
 
 
 def _read_account_alerts(config: dict[str, Any]) -> dict[str, dict[str, str]]:
+    if _using_frostguard(config):
+        alerts: dict[str, dict[str, str]] = {}
+        for row in _read_frostguard_push_rows(config, max_lines=160):
+            if not should_push_log_alert(row):
+                continue
+            alert_name = str(row.get("name") or "Frostguard")
+            key = _account_alert_key(row)
+            alerts[alert_name] = {
+                "key": key,
+                "time": row.get("time") or "",
+                "level": row.get("level") or "",
+                "name": alert_name,
+                "account": str(row.get("account") or alert_name),
+                "message": row.get("message") or "",
+                "source": "frostguard",
+            }
+        return alerts
+
     log_file = resolve_today_log_path(resolve_gnbots_root(config))
     log_name = log_file.name if log_file else None
-    alerts: dict[str, dict[str, str]] = {}
+    alerts = {}
     for line in _iter_recent_log_lines(config, max_lines=160):
         row = parse_log_alert_line(line)
         if not row or row["level"] not in {"ERROR", "WARN"}:
@@ -366,6 +400,7 @@ def build_monitor_snapshot(config: dict[str, Any]) -> dict[str, Any]:
         "latestWarnKey": _log_key(latest_warn),
         "latestErrorMessage": (latest_error or {}).get("message") or "",
         "latestWarnMessage": (latest_warn or {}).get("message") or "",
+        "latestErrorSource": (latest_error or {}).get("source") or "",
     }
 
 
@@ -524,10 +559,11 @@ def diff_monitor_events(previous: dict[str, Any], current: dict[str, Any]) -> li
     cur_error = str(current.get("latestErrorKey") or "")
     if cur_error and cur_error != prev_error:
         message = str(current.get("latestErrorMessage") or "New bot error logged.")
+        title = "Frostguard error" if str(current.get("latestErrorSource") or "") == "frostguard" else "Bot error"
         events.append(
             {
                 "type": "log_error",
-                "title": "Bot error",
+                "title": title,
                 "body": message[:180],
                 "cooldownKey": cur_error,
                 "cooldownSeconds": 900,
@@ -552,7 +588,10 @@ def diff_monitor_events(previous: dict[str, Any], current: dict[str, Any]) -> li
             name = str(alert.get("name") or account_id)
             message = str(alert.get("message") or "Emulator issue detected.")
             level = str(alert.get("level") or "WARN")
-            title = f"Emulator alert: {name}" if level == "WARN" else f"Emulator error: {name}"
+            if str(alert.get("source") or "") == "frostguard":
+                title = f"Frostguard warning: {name}" if level == "WARN" else f"Frostguard error: {name}"
+            else:
+                title = f"Emulator alert: {name}" if level == "WARN" else f"Emulator error: {name}"
             events.append(
                 {
                     "type": f"emulator_alert_{account_id}",

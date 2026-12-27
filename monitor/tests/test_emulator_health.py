@@ -25,6 +25,56 @@ def test_frostguard_resolution_matches_install_guide():
     assert config["basicSettings.fps"] == 30
 
 
+def test_fix_settings_resets_android_display_size_with_ldplayer_adb(tmp_path, monkeypatch):
+    from gnbots_emulator_health import reset_android_display_size
+
+    (tmp_path / "adb.exe").write_text("", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def run_adb(adb, args, timeout):
+        calls.append(list(args))
+
+        class Result:
+            returncode = 0
+            stdout = "connected to 127.0.0.1:5563" if args[:1] == ["connect"] else ""
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("gnbots_emulator_health._run_ldplayer_adb", run_adb)
+    warning = reset_android_display_size(
+        tmp_path / "ldconsole.exe",
+        4,
+        width=720,
+        height=1280,
+        dpi=320,
+    )
+    assert warning is None
+    serial = "127.0.0.1:5563"
+    assert calls[0] == ["connect", serial]
+    assert ["-s", serial, "shell", "wm", "size", "reset"] in calls
+    assert ["-s", serial, "shell", "wm", "density", "reset"] in calls
+    assert ["-s", serial, "shell", "wm", "size", "720x1280"] in calls
+    assert ["-s", serial, "shell", "wm", "density", "320"] in calls
+
+
+def test_stopped_instance_skips_display_size_reset(tmp_path, monkeypatch):
+    from gnbots_emulator_health import reset_android_display_size
+
+    (tmp_path / "adb.exe").write_text("", encoding="utf-8")
+
+    def run_adb(adb, args, timeout):
+        class Result:
+            returncode = 0
+            stdout = "cannot connect to 127.0.0.1:5563: refused"
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("gnbots_emulator_health._run_ldplayer_adb", run_adb)
+    assert reset_android_display_size(tmp_path / "ldconsole.exe", 4, width=720, height=1280, dpi=320) is None
+
+
 def test_default_resolution_matches_gnbots_runtime():
     modify = DEFAULT_LDPLAYER_HEALTH["modify"]
     config = DEFAULT_LDPLAYER_HEALTH["config"]

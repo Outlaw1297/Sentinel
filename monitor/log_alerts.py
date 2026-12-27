@@ -167,6 +167,8 @@ def push_alert_category(level: str, message: str) -> str | None:
 
 
 def should_push_log_alert(row: dict[str, str]) -> bool:
+    if str(row.get("source") or "") == "frostguard":
+        return bool(str(row.get("category") or "").strip())
     if is_internal_duplicate_line(
         str(row.get("account") or ""),
         str(row.get("message") or ""),
@@ -251,7 +253,7 @@ def resolve_stats_account_id(
 def push_alert_key(row: dict[str, str]) -> str:
     name = str(row.get("name") or display_account_name(str(row.get("account") or ""), str(row.get("message") or "")))
     level = str(row.get("level") or "")
-    category = push_alert_category(level, str(row.get("message") or "")) or "skip"
+    category = str(row.get("category") or "").strip() or push_alert_category(level, str(row.get("message") or "")) or "skip"
     return f"{name}|{level}|{category}"
 
 

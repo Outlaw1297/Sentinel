@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -634,6 +635,76 @@ def apply_ldplayer_health_settings_resilient(
     raise RuntimeError(str(last_error or "Could not apply LDPlayer health settings"))
 
 
+def ldplayer_adb_serial(index: int) -> str:
+    """LDPlayer 9 adb port, same formula as reset-ldplayer-size.bat (5555 + index * 2)."""
+    return f"127.0.0.1:{5555 + int(index) * 2}"
+
+
+def _run_ldplayer_adb(adb: Path, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(adb), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        cwd=str(adb.parent),
+    )
+
+
+def _adb_text(result: subprocess.CompletedProcess[str]) -> str:
+    return f"{result.stdout or ''}{result.stderr or ''}".strip()
+
+
+def reset_android_display_size(
+    ldconsole: Path,
+    index: int,
+    run_ldconsole=None,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    dpi: int | None = None,
+) -> str | None:
+    """Apply the desktop resolution batch to one running instance.
+
+    Connects with LDPlayer's adb.exe and runs ``wm size reset``, then sets the
+    health resolution and density so the open screen follows the config.
+    A stopped instance is left alone. Returns a warning when a connected
+    instance could not be updated.
+    """
+    del run_ldconsole
+    adb = ldconsole.parent / "adb.exe"
+    if not adb.is_file():
+        return f"adb.exe not found next to {ldconsole.name}; display size was not reset."
+    serial = ldplayer_adb_serial(index)
+    try:
+        connect = _run_ldplayer_adb(adb, ["connect", serial], timeout=8)
+    except subprocess.TimeoutExpired:
+        return None
+    except OSError as exc:
+        return f"Could not reset Android display size on instance {index}: {exc}"
+    connect_text = _adb_text(connect).lower()
+    if "connected" not in connect_text:
+        return None
+
+    commands = [
+        ["-s", serial, "shell", "wm", "size", "reset"],
+        ["-s", serial, "shell", "wm", "density", "reset"],
+    ]
+    if width and height:
+        commands.append(["-s", serial, "shell", "wm", "size", f"{int(width)}x{int(height)}"])
+    if dpi:
+        commands.append(["-s", serial, "shell", "wm", "density", str(int(dpi))])
+    for args in commands:
+        try:
+            result = _run_ldplayer_adb(adb, args, timeout=20)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return f"Could not reset Android display size on instance {index}: {exc}"
+        if result.returncode != 0:
+            detail = _adb_text(result) or f"exit {result.returncode}"
+            return f"Could not reset Android display size on instance {index}: {detail}"
+    return None
+
+
 def finalize_restored_instance_settings_bounded(
     ldconsole: Path,
     index: int,
@@ -776,7 +847,7 @@ def finalize_restored_instance_settings(
     if not _monitor_is_admin():
         msg = (
             "Monitor is not running as Administrator; LDPlayer settings cannot be committed. "
-            "Restart via StartGnBotStack.bat and approve UAC."
+            "Use Restart elevated and approve UAC."
         )
         warnings.append(msg)
         _progress(msg, prog_stop)
@@ -790,6 +861,20 @@ def finalize_restored_instance_settings(
                 "ok": False,
                 "notElevated": True,
             }
+
+    _progress("Resetting Android display size…", prog_stop)
+    health_preview = load_health_settings(config)
+    resolution_parts = str((health_preview.get("modify") or {}).get("resolution") or "").split(",")
+    size_warning = reset_android_display_size(
+        ldconsole,
+        index,
+        run_ldconsole,
+        width=int(resolution_parts[0]) if len(resolution_parts) > 0 and resolution_parts[0].isdigit() else None,
+        height=int(resolution_parts[1]) if len(resolution_parts) > 1 and resolution_parts[1].isdigit() else None,
+        dpi=int(resolution_parts[2]) if len(resolution_parts) > 2 and resolution_parts[2].isdigit() else None,
+    )
+    if size_warning:
+        warnings.append(size_warning)
 
     _progress("Stopping emulator before applying name and settings…", prog_stop)
     stopped = ensure_ldplayer_fully_stopped(
@@ -851,7 +936,7 @@ def finalize_restored_instance_settings(
                 if not _monitor_is_admin():
                     lock_msg = (
                         "Monitor is not elevated — cannot stop LDRemoteSvc. "
-                        "Restart via StartGnBotStack.bat (approve UAC), then retry Fix settings."
+                        "Use Restart elevated and approve UAC, then retry Fix settings."
                     )
                 warnings.append(lock_msg)
                 try:

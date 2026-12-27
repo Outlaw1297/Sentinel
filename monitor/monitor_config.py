@@ -181,28 +181,28 @@ MONITOR_SETTING_GROUPS: list[dict[str, Any]] = [
                 "key": "frostguard_exe",
                 "type": "text",
                 "label": "Frostguard.exe path",
-                "hint": "Optional launcher for host start/stop. Leave blank if you only observe via workspace files.",
+                "hint": "Optional. Leave blank to use the selected channel's install. A stable Frostguard.exe path is not used when Nightly is selected.",
                 "placeholder": "C:\\Users\\You\\AppData\\Local\\Frostguard\\Frostguard.exe",
             },
             {
                 "key": "frostguard_process_name",
                 "type": "text",
                 "label": "Frostguard process name",
-                "hint": "Usually Frostguard (no .exe).",
+                "hint": "Stable is Frostguard. Nightly is Frostguard Nightly. Nightly Dev is Frostguard Nightly Dev. Leave blank to follow the channel.",
             },
             {
                 "key": "frostguard_channel",
                 "type": "select",
                 "label": "Frostguard channel",
-                "options": ["stable", "nightly"],
-                "hint": "Used for workspace identity and default workspace path.",
+                "options": ["stable", "nightly", "nightly_dev"],
+                "hint": "Separate applications. Stable is %LOCALAPPDATA%\\Frostguard\\Frostguard.exe. Nightly is %LOCALAPPDATA%\\Frostguard Nightly\\Frostguard Nightly.exe. Nightly Dev is %LOCALAPPDATA%\\Frostguard Nightly Dev\\Frostguard Nightly Dev.exe.",
             },
             {
                 "key": "frostguard_bridge_mode",
                 "type": "select",
                 "label": "Frostguard bridge mode",
                 "options": ["localhost", "disabled"],
-                "hint": "localhost uses Frostguard's Telegram command server (/pid, /command). disabled = observe-only.",
+                "hint": "Nightly Dev uses its local API (/api/v1) on the command port. Stable and Nightly use the Telegram command server (/pid, /command). disabled = observe-only.",
             },
         ],
     },
@@ -1089,13 +1089,23 @@ def monitor_resolved_paths(config: dict[str, Any] | None = None) -> dict[str, st
             resolved["ldplayer_path"] = str(resolve_ldplayer_base(data))
         except (FileNotFoundError, OSError, ValueError):
             resolved["ldplayer_path"] = ""
-    if not str(data.get("frostguard_exe") or "").strip():
-        try:
-            from frostguard_bridge import resolve_frostguard_exe
+    explicit_exe = str(data.get("frostguard_exe") or "").strip()
+    try:
+        from pathlib import Path
 
+        from frostguard_bridge import (
+            frostguard_channel_name,
+            frostguard_install_channel,
+            resolve_frostguard_exe,
+        )
+
+        detected = frostguard_install_channel(Path(explicit_exe)) if explicit_exe else None
+        other_install = detected is not None and detected != frostguard_channel_name(data)
+        if not explicit_exe or other_install:
             found = resolve_frostguard_exe(data)
             resolved["frostguard_exe"] = str(found) if found else ""
-        except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
+        if not explicit_exe:
             resolved["frostguard_exe"] = ""
     if not str(data.get("frostguard_workspace") or "").strip():
         try:

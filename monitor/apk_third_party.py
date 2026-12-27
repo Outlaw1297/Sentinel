@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import ssl
 import tempfile
 import zipfile
 from pathlib import Path
@@ -161,15 +162,28 @@ def ensure_apk_third_party_defaults(
     return data
 
 
+def _ssl_context() -> ssl.SSLContext:
+    """Trust the Windows certificate store. certifi alone rejects some public CAs."""
+    return ssl.create_default_context()
+
+
 def _http_get_json(url: str, *, timeout: float = 30.0) -> Any:
-    with httpx.Client(timeout=httpx.Timeout(timeout, connect=15.0), follow_redirects=True) as client:
+    with httpx.Client(
+        timeout=httpx.Timeout(timeout, connect=15.0),
+        follow_redirects=True,
+        verify=_ssl_context(),
+    ) as client:
         response = client.get(url)
         response.raise_for_status()
         return response.json()
 
 
 def _http_post_json(url: str, payload: dict[str, Any], *, timeout: float = 60.0) -> Any:
-    with httpx.Client(timeout=httpx.Timeout(timeout, connect=15.0), follow_redirects=True) as client:
+    with httpx.Client(
+        timeout=httpx.Timeout(timeout, connect=15.0),
+        follow_redirects=True,
+        verify=_ssl_context(),
+    ) as client:
         response = client.post(url, json=payload)
         response.raise_for_status()
         return response.json()
@@ -184,6 +198,7 @@ def _download_file(url: str, destination: Path, *, timeout: float = 3600.0) -> N
             url,
             timeout=httpx.Timeout(timeout, connect=30.0),
             follow_redirects=True,
+            verify=_ssl_context(),
         ) as response:
             response.raise_for_status()
             with temp_path.open("wb") as handle:

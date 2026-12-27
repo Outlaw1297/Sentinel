@@ -52,10 +52,9 @@ _LONG_NUMBER_RE = re.compile(r"\b\d{6,}\b")
 
 def frostguard_app_dir(config: dict[str, Any]) -> Path | None:
     """Install ``app`` folder that holds templates and the custom-task examples."""
-    from frostguard_bridge import resolve_frostguard_exe
+    from frostguard_bridge import launch_frostguard_exe
 
-    explicit = str(config.get("frostguard_exe") or "").strip()
-    exe = Path(explicit).expanduser() if explicit else resolve_frostguard_exe(config)
+    exe = launch_frostguard_exe(config)
     if exe is None:
         return None
     parent = exe.parent

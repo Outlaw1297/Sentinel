@@ -407,13 +407,13 @@ def _stop_ldremote_service() -> str:
         else:
             return (
                 "Monitor is not running as Administrator (cannot stop LDRemoteSvc). "
-                "Restart via StartGnBotStack.bat and approve UAC, then retry Fix settings."
+                "Use Restart elevated and approve UAC, then retry Fix settings."
             )
 
     if not _monitor_is_admin():
         return (
             "Access denied stopping LDRemoteSvc: monitor is not running as Administrator. "
-            "Restart via StartGnBotStack.bat and approve UAC."
+            "Use Restart elevated and approve UAC."
         )
 
     outputs: list[str] = []

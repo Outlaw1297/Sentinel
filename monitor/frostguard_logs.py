@@ -31,6 +31,27 @@ _LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _ACCOUNT_FROM_NAME = re.compile(r"account[_-]?(?P<id>.+)\.log$", re.IGNORECASE)
+_ACCOUNT_PROFILE_FILE_RE = re.compile(r"^account_(?P<name>.+)_(?P<id>\d+)\.log$", re.IGNORECASE)
+_ROUTINE_LINE_RE = re.compile(
+    r"^(?P<routine>[A-Za-z][\w]*):\s+(?P<profile>.+?)\s+-\s+(?P<body>.*)$"
+)
+_ATTEMPT_RE = re.compile(r"attempt(?:=|\s+)(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+# Startup waits, OCR guesses, and schedule notes. They are not the failure.
+_TRANSIENT_WARN_RE = re.compile(
+    r"home screen not found|"
+    r"waiting \d+ seconds|"
+    r"ocr failed|"
+    r"char mismatch|"
+    r"outside valid window|"
+    r"unsupported startup screen|"
+    r"task rescheduled to retry",
+    re.IGNORECASE,
+)
+_ACTIONABLE_WARN_RE = re.compile(
+    r"did not complete|did not open|could not|not detected|not confirmed|"
+    r"\bfailed\b|failure=|not found",
+    re.IGNORECASE,
+)
 
 
 def _account_from_path(path: Path) -> str:
@@ -132,8 +153,211 @@ def parse_frostguard_log_line(line: str, *, default_account: str = "") -> dict[s
     }
 
 
+def _profile_from_account_log(path: Path) -> str:
+    match = _ACCOUNT_PROFILE_FILE_RE.match(path.name)
+    if not match:
+        return ""
+    return match.group("name").replace("_", " ").strip()
+
+
+def frostguard_profile_name(message: str, *, fallback: str = "") -> str:
+    match = _ROUTINE_LINE_RE.match(str(message or "").strip())
+    if match:
+        profile = match.group("profile").strip()
+        if profile:
+            return profile
+    return (fallback or "").strip() or "Frostguard"
+
+
+def frostguard_alert_text(message: str) -> str:
+    text = str(message or "").strip()
+    match = _ROUTINE_LINE_RE.match(text)
+    body = match.group("body").strip() if match else text
+    if " | " in body:
+        body = body.rsplit(" | ", 1)[-1].strip()
+    return body or text
+
+
+def frostguard_push_category(level: str, message: str) -> str | None:
+    """Category for a Frostguard line that should push, or None to stay quiet.
+
+    Errors push. Warnings push only when the routine actually failed. Intermediate
+    retries, OCR misses, and "still waiting for home" lines do not, so they cannot
+    occupy the warning slot and hide a later failure.
+    """
+    normalized = str(level or "").upper()
+    if normalized == "FATAL":
+        normalized = "ERROR"
+    if normalized not in {"ERROR", "WARN"}:
+        return None
+    text = str(message or "").strip()
+    if not text:
+        return None
+    if normalized == "WARN":
+        attempt = _ATTEMPT_RE.search(text)
+        if attempt and int(attempt.group(1)) < int(attempt.group(2)):
+            return None
+        if _TRANSIENT_WARN_RE.search(text):
+            return None
+        if not _ACTIONABLE_WARN_RE.search(text):
+            return None
+    match = _ROUTINE_LINE_RE.match(text)
+    routine = match.group("routine") if match else "Frostguard"
+    if routine.lower().endswith("routine"):
+        routine = routine[: -len("routine")]
+    slug = re.sub(r"[^a-z0-9]+", "", routine.lower()) or "frostguard"
+    kind = "error" if normalized == "ERROR" else "warning"
+    return f"{slug}:{kind}"
+
+
+def frostguard_push_row(parsed: dict[str, Any], *, fallback_name: str = "") -> dict[str, str] | None:
+    level = str(parsed.get("level") or "").upper()
+    if level == "FATAL":
+        level = "ERROR"
+    message = str(parsed.get("message") or "")
+    category = frostguard_push_category(level, message)
+    if not category:
+        return None
+    name = frostguard_profile_name(
+        message,
+        fallback=fallback_name or str(parsed.get("name") or parsed.get("account") or ""),
+    )
+    return {
+        "time": str(parsed.get("time") or ""),
+        "level": level,
+        "account": name,
+        "name": name,
+        "message": frostguard_alert_text(message),
+        "source": "frostguard",
+        "category": category,
+    }
+
+
+def _tail_lines(path: Path, *, max_lines: int) -> list[str]:
+    """Last lines of a log without reading the whole file into memory."""
+    if max_lines <= 0 or not path.is_file():
+        return []
+    try:
+        size = path.stat().st_size
+        read_bytes = min(size, max(8192, max_lines * 480))
+        with path.open("rb") as handle:
+            if size > read_bytes:
+                handle.seek(size - read_bytes)
+            data = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    lines = data.splitlines()
+    if size > read_bytes and lines:
+        lines = lines[1:]
+    return lines[-max_lines:]
+
+
+def collect_frostguard_push_rows(
+    config: dict[str, Any],
+    *,
+    max_files: int = 8,
+    max_lines: int = 120,
+) -> list[dict[str, str]]:
+    """Newest actionable Frostguard warnings and errors, oldest first."""
+    workspace = resolve_workspace(config)
+    rows: list[dict[str, str]] = []
+    runtime = _runtime_log_path(workspace)
+    for line in _tail_lines(runtime, max_lines=max_lines):
+        parsed = parse_frostguard_runtime_line(line, log_file=runtime.name)
+        if not parsed:
+            continue
+        row = frostguard_push_row(parsed)
+        if row:
+            rows.append(row)
+    for path in recent_log_paths(workspace, limit=max_files):
+        fallback = _profile_from_account_log(path)
+        for line in _tail_lines(path, max_lines=max_lines):
+            parsed = parse_frostguard_log_line(line, default_account=fallback)
+            if not parsed:
+                continue
+            row = frostguard_push_row(parsed, fallback_name=fallback)
+            if row:
+                rows.append(row)
+    rows.sort(key=lambda row: str(row.get("time") or ""))
+    return rows
+
+
 def _runtime_log_path(workspace: Path) -> Path:
     return Path(workspace) / "logs" / "frostguard.log"
+
+
+_SLOT_GOT_RE = re.compile(
+    r"\[TaskQueue-(?P<profile>[^\]]+)\].*\bgot slot dev (?P<dev>\d+)\b",
+    re.IGNORECASE,
+)
+_SLOT_RELEASED_RE = re.compile(
+    r"\[TaskQueue-(?P<profile>[^\]]+)\].*\breleased dev (?P<dev>\d+)\b",
+    re.IGNORECASE,
+)
+_APP_START_RE = re.compile(r"Initializing Frostguard with workspace\b", re.IGNORECASE)
+_QUEUE_STOPPED_RE = re.compile(
+    r"-\s+(?P<profile>.+?)\s+-\s+TaskQueue stopped\b",
+    re.IGNORECASE,
+)
+_ALL_QUEUES_STOPPED_RE = re.compile(
+    r"queue worker\(s\) terminated|Analytics event sent: bot_stopped",
+    re.IGNORECASE,
+)
+
+
+def account_log_mtime(workspace: Path, profile_id: str) -> float:
+    """Newest account log for this profile. Zero when the profile has no log."""
+    logs = Path(workspace) / "logs"
+    if not profile_id or not logs.is_dir():
+        return 0.0
+    newest = 0.0
+    for path in logs.glob(f"account_*_{profile_id}.log"):
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
+
+
+def active_emulator_holders(path: Path) -> dict[int, str]:
+    """Emulator number to the profile that currently holds that slot.
+
+    Several profiles share one emulator number. Frostguard logs
+    ``got slot dev N`` when a profile takes the screen and ``released dev N``
+    when it gives the screen up. The others are waiting, not on screen.
+    """
+    holders: dict[int, str] = {}
+    if not path.is_file():
+        return holders
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return holders
+    start = 0
+    for index, line in enumerate(lines):
+        if _APP_START_RE.search(line):
+            start = index
+    for line in lines[start:]:
+        if _ALL_QUEUES_STOPPED_RE.search(line):
+            holders.clear()
+            continue
+        stopped = _QUEUE_STOPPED_RE.search(line)
+        if stopped:
+            name = stopped.group("profile").strip().casefold()
+            for dev, holder in list(holders.items()):
+                if holder.casefold() == name:
+                    del holders[dev]
+            continue
+        released = _SLOT_RELEASED_RE.search(line)
+        if released:
+            dev = int(released.group("dev"))
+            if holders.get(dev, "").casefold() == released.group("profile").strip().casefold():
+                del holders[dev]
+            continue
+        got = _SLOT_GOT_RE.search(line)
+        if got:
+            holders[int(got.group("dev"))] = got.group("profile").strip()
+    return holders
 
 
 def task_queue_running_in_log(path: Path) -> bool:

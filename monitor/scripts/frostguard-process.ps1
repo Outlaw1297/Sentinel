@@ -33,6 +33,42 @@ function Test-NamedProcess([string]$Name) {
     return $null -ne (Get-Process -Name $Name -ErrorAction SilentlyContinue | Select-Object -First 1)
 }
 
+function Get-FrostguardChannel([object]$Config) {
+    $raw = "stable"
+    if ($Config -and $Config.frostguard_channel) {
+        $raw = ([string]$Config.frostguard_channel).Trim().ToLower()
+    }
+    if ($raw -eq "nightly_dev") { return "nightly_dev" }
+    if ($raw -eq "nightly") { return "nightly" }
+    return "stable"
+}
+
+function Get-FrostguardAppName([object]$Config) {
+    $channel = Get-FrostguardChannel $Config
+    $default = switch ($channel) {
+        "nightly_dev" { "Frostguard Nightly Dev" }
+        "nightly" { "Frostguard Nightly" }
+        default { "Frostguard" }
+    }
+    $raw = ""
+    if ($Config -and $Config.frostguard_process_name) { $raw = [string]$Config.frostguard_process_name }
+    if ($raw.ToLower().EndsWith(".exe")) { $raw = $raw.Substring(0, $raw.Length - 4).Trim() }
+    $folded = $raw.ToLower()
+    $known = @("frostguard", "frostguard nightly", "frostguard nightly dev")
+    if (-not $raw -or ($known -contains $folded)) { return $default }
+    return $raw
+}
+
+function Get-ExeInstallChannel([string]$Path) {
+    if (-not $Path) { return $null }
+    $folder = [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($Path))
+    $stem = [IO.Path]::GetFileNameWithoutExtension($Path)
+    if ($folder -ieq "Frostguard Nightly Dev" -or $stem -ieq "Frostguard Nightly Dev") { return "nightly_dev" }
+    if ($folder -ieq "Frostguard Nightly" -or $stem -ieq "Frostguard Nightly") { return "nightly" }
+    if ($folder -ieq "Frostguard" -or $stem -ieq "Frostguard") { return "stable" }
+    return $null
+}
+
 function Get-ActiveBotProvider([object]$Config) {
     $raw = "gnbots"
     if ($Config -and $Config.bot_provider) {
@@ -40,21 +76,25 @@ function Get-ActiveBotProvider([object]$Config) {
     }
     if ($raw -eq "frostguard" -or $raw -eq "gnbots") { return $raw }
     $gnbots = Get-ProcessName $Config "gnbots_process_name" "GnBots"
-    $frostguard = Get-ProcessName $Config "frostguard_process_name" "Frostguard"
+    $frostguard = Get-FrostguardAppName $Config
     if (Test-NamedProcess $gnbots) { return "gnbots" }
     if (Test-NamedProcess $frostguard) { return "frostguard" }
     return "gnbots"
 }
 
 function Resolve-FrostguardExe([object]$Config) {
+    $channel = Get-FrostguardChannel $Config
     if ($Config -and $Config.frostguard_exe) {
         $explicit = [string]$Config.frostguard_exe
-        if ($explicit -and (Test-Path -LiteralPath $explicit)) { return $explicit }
+        if ($explicit -and (Test-Path -LiteralPath $explicit)) {
+            $detected = Get-ExeInstallChannel $explicit
+            if (-not $detected -or $detected -eq $channel) { return $explicit }
+        }
     }
-    $name = Get-ProcessName $Config "frostguard_process_name" "Frostguard"
+    $name = Get-FrostguardAppName $Config
     $local = [Environment]::GetFolderPath("LocalApplicationData")
     if ($local) {
-        $candidate = Join-Path $local "$name\$name.exe"
+        $candidate = Join-Path $local (Join-Path $name "$name.exe")
         if (Test-Path -LiteralPath $candidate) { return $candidate }
     }
     return $null
@@ -114,7 +154,7 @@ function Use-BotStopSuppress([string]$Which) {
 
 $config = Read-MonitorConfig
 $provider = Get-ActiveBotProvider $config
-$processName = Get-ProcessName $config "frostguard_process_name" "Frostguard"
+$processName = Get-FrostguardAppName $config
 $running = Test-NamedProcess $processName
 
 switch ($Action) {

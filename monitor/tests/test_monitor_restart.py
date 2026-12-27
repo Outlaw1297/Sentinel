@@ -27,7 +27,8 @@ def _reset_cooldown():
     restart.reset_restart_cooldown_for_tests()
 
 
-def test_restart_rejected_on_non_windows():
+def test_restart_rejected_on_non_windows(monkeypatch):
+    monkeypatch.setattr(restart.sys, "platform", "linux")
     result = restart.restart_monitor_stack(force=True)
     assert result["ok"] is False
     assert result["started"] is False
@@ -52,11 +53,53 @@ def test_restart_cooldown_blocks_second_call(monkeypatch):
     assert "Wait" in second["message"]
 
 
-def test_restart_api_returns_503_off_windows(client):
+def test_restart_api_returns_503_off_windows(client, monkeypatch):
+    monkeypatch.setattr(restart.sys, "platform", "linux")
     with patch("push_notifications.push_enabled", return_value=False):
         response = client.post("/api/host/monitor/restart")
     assert response.status_code == 503
     assert "Windows" in response.json()["detail"]
+
+
+def test_elevate_requests_uac_for_sentinel_exe(monkeypatch, tmp_path: Path):
+    release = tmp_path / "dist" / "GnBotsMonitor-Release"
+    release.mkdir(parents=True)
+    exe = release / "Sentinel.exe"
+    exe.write_text("", encoding="utf-8")
+    monkeypatch.setattr(restart.sys, "platform", "win32")
+    monkeypatch.setattr(restart, "get_install_root", lambda: tmp_path)
+    monkeypatch.setattr("host_status.is_windows_admin", lambda: False)
+    seen: dict[str, str] = {}
+
+    def _runas(executable: str, parameters: str, directory: str) -> int:
+        seen["executable"] = executable
+        seen["parameters"] = parameters
+        seen["directory"] = directory
+        return 42
+
+    monkeypatch.setattr(restart, "shell_execute_runas", _runas)
+
+    result = restart.elevate_monitor_stack(force=True)
+
+    assert result["ok"] is True
+    assert result["started"] is True
+    assert seen["executable"] == str(exe)
+    assert seen["parameters"] == "-Elevated"
+    assert "Administrator" in result["message"]
+
+
+def test_elevate_skips_when_already_admin(monkeypatch):
+    monkeypatch.setattr(restart.sys, "platform", "win32")
+    monkeypatch.setattr("host_status.is_windows_admin", lambda: True)
+    popen = MagicMock()
+    monkeypatch.setattr(restart.subprocess, "Popen", popen)
+
+    result = restart.elevate_monitor_stack(force=True)
+
+    assert result["ok"] is True
+    assert result["started"] is False
+    assert "already" in result["message"].lower()
+    popen.assert_not_called()
 
 
 def test_restart_api_alias_and_success(client, tmp_path: Path, monkeypatch):

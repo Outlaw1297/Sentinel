@@ -203,6 +203,8 @@ const els = {
   tabAutomation: document.getElementById("tab-automation"),
   restoreLockedBanner: document.getElementById("restore-locked-banner"),
   restoreElevationBanner: document.getElementById("restore-elevation-banner"),
+  restoreElevationText: document.getElementById("restore-elevation-text"),
+  restoreElevateBtn: document.getElementById("restore-elevate-btn"),
   restorePageStatus: document.getElementById("restore-page-status"),
   restorePathPanel: document.getElementById("restore-path-panel"),
   restoreBackupsDir: document.getElementById("restore-backups-dir"),
@@ -263,6 +265,7 @@ let profileAccounts = [];
 let selectedAccountId = "";
 let accountProgram = "gnbots";
 let settingsProgram = "gnbots";
+let settingsFrostguardChannel = "stable";
 let activeSettingsGroups = SETTINGS_GROUPS;
 let accountActionsWritable = true;
 let currentAccountActions = [];
@@ -1109,14 +1112,46 @@ function updateRestoreElevationBanner() {
   if (!banner) return;
   if (adminReady() || restoreLocked()) {
     banner.classList.add("hidden");
-    banner.textContent = "";
     return;
   }
   const row = capability("fix-ldplayer-settings");
-  banner.textContent =
-    row?.reason ||
-    "Fix settings and post-restore health checks require Sentinel running as Administrator. Restart via StartGnBotStack.bat and approve UAC.";
+  if (els.restoreElevationText) {
+    els.restoreElevationText.textContent =
+      elevateStatusText ||
+      row?.reason ||
+      "Fix settings and post-restore health checks require Sentinel running as Administrator. Use Restart elevated and approve UAC.";
+  }
   banner.classList.remove("hidden");
+}
+
+let elevateStatusText = "";
+
+async function requestElevatedRestart() {
+  if (
+    !window.confirm(
+      "Restart Sentinel as Administrator?\n\nWindows will ask for approval. The dashboard disconnects briefly. The bot keeps running."
+    )
+  ) {
+    return;
+  }
+  elevateStatusText = "Approve the Administrator prompt. The dashboard will disconnect briefly.";
+  updateRestoreElevationBanner();
+  if (els.restoreElevateBtn) els.restoreElevateBtn.disabled = true;
+  try {
+    const response = await fetch("/api/host/monitor/elevate", { method: "POST" });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload.detail || payload.message || `HTTP ${response.status}`);
+    }
+    elevateStatusText = payload.message || "Sentinel is restarting as Administrator. Refresh in about 30 seconds.";
+    updateRestoreElevationBanner();
+    setRestorePageStatus(elevateStatusText, "ok");
+  } catch (error) {
+    elevateStatusText = error.message || "Could not restart Sentinel elevated.";
+    updateRestoreElevationBanner();
+    setRestorePageStatus(elevateStatusText, "error");
+    if (els.restoreElevateBtn) els.restoreElevateBtn.disabled = false;
+  }
 }
 
 function updateRestoreLockedBanner() {
@@ -3029,8 +3064,18 @@ function applyAccountLockState() {
   }
 }
 
+function rememberFrostguardChannel(config = currentMonitorConfig) {
+  const raw = String(config?.frostguard_channel || "stable").trim().toLowerCase();
+  settingsFrostguardChannel = raw === "nightly" || raw === "nightly_dev" ? raw : "stable";
+}
+
 function programName(program = settingsProgram) {
-  return program === "frostguard" ? "Frostguard" : "GnBots";
+  if ((program || settingsProgram) === "frostguard") {
+    if (settingsFrostguardChannel === "nightly_dev") return "Frostguard Nightly Dev";
+    if (settingsFrostguardChannel === "nightly") return "Frostguard Nightly";
+    return "Frostguard";
+  }
+  return "GnBots";
 }
 
 function rememberBanner(node) {
@@ -3054,37 +3099,38 @@ function applyProgramChrome(program = settingsProgram) {
   settingsProgram = program === "frostguard" ? "frostguard" : "gnbots";
   accountProgram = settingsProgram;
   const frostguard = settingsProgram === "frostguard";
+  const appName = programName(settingsProgram);
   if (els.restartGnBotsBtn) {
-    els.restartGnBotsBtn.textContent = frostguard ? "Restart Frostguard" : "Restart GnBots";
+    els.restartGnBotsBtn.textContent = frostguard ? `Restart ${appName}` : "Restart GnBots";
     els.restartGnBotsBtn.title = frostguard
-      ? "Close and relaunch Frostguard"
+      ? `Close and relaunch ${appName}`
       : "Close and relaunch GnBots.exe";
   }
   setBanner(
     "bot-settings-banner-text",
-    "These are Frostguard's Config settings: emulator, instance, game version, and analytics. City, rally, gather, alliance, and the other account pages are on Account Settings. Stop Frostguard before editing.",
+    `These are ${appName}'s Config settings: emulator, instance, game version, and analytics. City, rally, gather, alliance, and the other account pages are on Account Settings. Stop ${appName} before editing.`,
   );
   setBanner(
     "account-settings-banner-text",
-    "Edit each Frostguard account's task settings. The account name, player id, alliance, and state are on the Account Names tab. Stop Frostguard before saving.",
+    `Edit each ${appName} account's task settings. The account name, player id, alliance, and state are on the Account Names tab. Stop ${appName} before saving.`,
   );
   setBanner(
     "account-names-banner-text",
-    "Each Frostguard account stores a name, player id, alliance code, and state. There is no GnBots profile or switch-account name. Stop Frostguard before saving.",
+    `Each ${appName} account stores a name, player id, alliance code, and state. There is no GnBots profile or switch-account name. Stop ${appName} before saving.`,
   );
   setBanner(
     "provision-banner-text",
-    "Create a new LDPlayer instance and add a Frostguard account with its name, player id, alliance, and state. Stop Frostguard before starting.",
+    `Create a new LDPlayer instance and add a ${appName} account with its name, player id, alliance, and state. Stop ${appName} before starting.`,
   );
   setBanner(
     "restore-banner-text",
-    "Restore LDPlayer instances used by the Frostguard accounts. Instance names come from those accounts. Stop Frostguard before restoring.",
+    `Restore LDPlayer instances used by the ${appName} accounts. Instance names come from those accounts. Stop ${appName} before restoring.`,
   );
   const stuck = rememberBanner(document.getElementById("automation-stuck-desc"));
   if (stuck) {
     if (frostguard) {
       stuck.textContent =
-        "When Frostguard stays on the same screen, Sentinel can learn a rule and press Back, restart the emulator, or warn you — once Auto-fix is on.";
+        `When ${appName} stays on the same screen, Sentinel can learn a rule and press Back, restart the emulator, or warn you — once Auto-fix is on.`;
     } else if (stuck.dataset.gnbotsHtml) {
       stuck.innerHTML = stuck.dataset.gnbotsHtml;
     }
@@ -6607,11 +6653,12 @@ async function saveMonitorSetting(key) {
     }
     if (body.config && typeof body.config === "object") {
       currentMonitorConfig = body.config;
+      rememberFrostguardChannel(currentMonitorConfig);
     }
     if (Array.isArray(body.groups)) {
       monitorGroups = body.groups;
     }
-    if (key === "bot_provider") {
+    if (key === "bot_provider" || key === "frostguard_channel") {
       applyProgramChrome(currentMonitorConfig.bot_provider === "frostguard" ? "frostguard" : "gnbots");
     }
 
@@ -6690,6 +6737,7 @@ async function loadMonitorConfig() {
 
     monitorGroups = Array.isArray(body.groups) ? body.groups : [];
     currentMonitorConfig = body.config || {};
+    rememberFrostguardChannel(currentMonitorConfig);
     monitorResolvedPaths = body.resolved || {};
     const pinnedProvider = String(currentMonitorConfig.bot_provider || "").toLowerCase();
     if (pinnedProvider === "frostguard" || pinnedProvider === "gnbots") {
@@ -6726,6 +6774,10 @@ els.toggleMonitorRawBtn?.addEventListener("click", () => {
   raw.classList.toggle("hidden", !show);
   els.toggleMonitorRawBtn.textContent = show ? "Hide raw JSON" : "Show raw JSON";
   els.toggleMonitorRawBtn.setAttribute("aria-expanded", show ? "true" : "false");
+});
+
+els.restoreElevateBtn?.addEventListener("click", () => {
+  void requestElevatedRestart();
 });
 
 els.restoreBackupsSave?.addEventListener("click", () => {

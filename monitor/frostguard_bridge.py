@@ -70,6 +70,75 @@ def resolve_bridge_endpoint(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def uses_native_api(config: dict[str, Any]) -> bool:
+    """Nightly Dev exposes /api/v1 on its command port. Stable and Nightly do not."""
+    return frostguard_channel_name(config) == "nightly_dev"
+
+
+def api_request(
+    method: str,
+    workspace_id: str,
+    port: int,
+    path: str,
+    *,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Call the Nightly Dev local API. Auth is the workspace id header."""
+    url = f"http://127.0.0.1:{int(port)}{path}"
+    headers = {
+        "X-Frostguard-Workspace": workspace_id,
+        "Accept": "application/json",
+    }
+    try:
+        response = httpx.request(method, url, headers=headers, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "transport": "api",
+            "error": str(exc).strip() or exc.__class__.__name__,
+            "port": int(port),
+            "path": path,
+        }
+    data: dict[str, Any] | None = None
+    try:
+        parsed = response.json()
+        if isinstance(parsed, dict):
+            data = parsed
+    except Exception:  # noqa: BLE001
+        data = None
+    ok = 200 <= response.status_code < 300 and (data is None or data.get("ok", True) is not False)
+    error = None
+    if not ok:
+        error = str((data or {}).get("error") or (data or {}).get("message") or f"HTTP {response.status_code}")
+    return {
+        "ok": ok,
+        "transport": "api",
+        "statusCode": response.status_code,
+        "data": data,
+        "error": error,
+        "port": int(port),
+        "path": path,
+    }
+
+
+def native_api_get(config: dict[str, Any], path: str, *, timeout: float = 8.0) -> dict[str, Any]:
+    """GET a Nightly Dev /api/v1 path using the selected workspace identity."""
+    if not bridge_enabled(config):
+        return {"ok": False, "error": "Frostguard bridge is disabled", "statusCode": None, "data": None}
+    endpoint = resolve_bridge_endpoint(config)
+    return api_request("GET", str(endpoint["identity"]), int(endpoint["port"]), path, timeout=timeout)
+
+
+def native_api_ready(probe: dict[str, Any]) -> bool:
+    """True when this build serves /api/v1. A 404 means the older Telegram-only server."""
+    code = probe.get("statusCode")
+    if code == 404:
+        return False
+    if code is None and probe.get("error"):
+        return False
+    return True
+
+
 def fetch_pid(workspace_id: str, port: int, *, timeout: float = 2.0) -> dict[str, Any]:
     """GET http://127.0.0.1:{port}/pid → {pid, workspaceId, ...}."""
     url = f"http://127.0.0.1:{int(port)}/pid"
@@ -153,16 +222,65 @@ def post_command(
     return result
 
 
+# Channel id → (install folder / process name, launcher file).
+FROSTGUARD_APPS: dict[str, tuple[str, str]] = {
+    "stable": ("Frostguard", "Frostguard.exe"),
+    "nightly": ("Frostguard Nightly", "Frostguard Nightly.exe"),
+    "nightly_dev": ("Frostguard Nightly Dev", "Frostguard Nightly Dev.exe"),
+}
+
+
+def frostguard_channel_name(config: dict[str, Any]) -> str:
+    """Selected Frostguard application: stable, nightly, or nightly_dev."""
+    raw = str(config.get("frostguard_channel") or "stable").strip().lower()
+    return raw if raw in FROSTGUARD_APPS else "stable"
+
+
+def frostguard_process_name(config: dict[str, Any]) -> str:
+    """Image name of the selected application, without .exe.
+
+    Stable is ``Frostguard``, Nightly is ``Frostguard Nightly``, and Nightly
+    Dev is ``Frostguard Nightly Dev``. A saved name that is only one of those
+    defaults follows the selected channel.
+    """
+    channel = frostguard_channel_name(config)
+    default = FROSTGUARD_APPS[channel][0]
+    known = {name.casefold() for name, _exe in FROSTGUARD_APPS.values()}
+    raw = str(config.get("frostguard_process_name") or "").strip()
+    if raw.lower().endswith(".exe"):
+        raw = raw[:-4].strip()
+    if not raw or raw.casefold() in known:
+        return default
+    return raw
+
+
+def frostguard_install_channel(path: Path) -> str | None:
+    """Which application an exe path belongs to, when the path says so."""
+    folder = path.parent.name.casefold()
+    stem = path.stem.casefold()
+    # Longer install names first so "Frostguard Nightly Dev" is not read as Nightly.
+    for channel in ("nightly_dev", "nightly", "stable"):
+        install, exe = FROSTGUARD_APPS[channel]
+        if folder == install.casefold() or stem == Path(exe).stem.casefold():
+            return channel
+    return None
+
+
 def frostguard_exe_candidates(config: dict[str, Any]) -> list[Path]:
-    """Launcher paths to try when ``frostguard_exe`` is blank."""
+    """Launcher paths for the selected application only.
+
+    Nightly does not fall back to stable ``Frostguard.exe``, and stable does
+    not fall back to ``Frostguard Nightly.exe``.
+    """
     candidates: list[Path] = []
+    channel = frostguard_channel_name(config)
+    install, exe_name = FROSTGUARD_APPS[channel]
+    names = [exe_name]
     try:
         props = read_watcher_props(resolve_workspace(config))
     except Exception:  # noqa: BLE001
         props = {}
     jar = str(props.get("botJarPath") or "").strip()
-    channel = str(config.get("frostguard_channel") or "stable").strip().lower()
-    names = ["Frostguard Nightly.exe", "Frostguard.exe"] if channel == "nightly" else ["Frostguard.exe"]
     if jar:
         app_dir = Path(jar).expanduser()
         for name in names:
@@ -170,17 +288,12 @@ def frostguard_exe_candidates(config: dict[str, Any]) -> list[Path]:
             candidates.append(app_dir.parent / name)
     local = str(os.environ.get("LOCALAPPDATA") or "").strip()
     if local:
-        base = Path(local)
-        if channel == "nightly":
-            candidates.append(base / "Frostguard Nightly" / "Frostguard Nightly.exe")
-        candidates.append(base / "Frostguard" / "Frostguard.exe")
-        if channel != "nightly":
-            candidates.append(base / "Frostguard Nightly" / "Frostguard Nightly.exe")
+        candidates.append(Path(local) / install / names[0])
     return candidates
 
 
 def resolve_frostguard_exe(config: dict[str, Any]) -> Path | None:
-    """Find Frostguard.exe from the watcher jar path or the per-user install folder."""
+    """First existing launcher for the selected application, or None."""
     seen: set[str] = set()
     for path in frostguard_exe_candidates(config):
         try:
@@ -196,13 +309,28 @@ def resolve_frostguard_exe(config: dict[str, Any]) -> Path | None:
     return None
 
 
+def launch_frostguard_exe(config: dict[str, Any]) -> Path | None:
+    """Exe to start for the selected application.
+
+    An explicit ``frostguard_exe`` that points at the other install is ignored
+    so Nightly cannot launch stable, and stable cannot launch Nightly.
+    """
+    channel = frostguard_channel_name(config)
+    explicit = str(config.get("frostguard_exe") or "").strip()
+    if explicit:
+        path = Path(explicit).expanduser()
+        detected = frostguard_install_channel(path)
+        if detected is None or detected == channel:
+            return path if path.is_file() else None
+    return resolve_frostguard_exe(config)
+
+
 def process_running(config: dict[str, Any]) -> bool:
-    name = str(config.get("frostguard_process_name") or "Frostguard").strip() or "Frostguard"
-    return bool(find_processes(name))
+    return bool(find_processes(frostguard_process_name(config)))
 
 
 def process_pids(config: dict[str, Any]) -> list[int]:
-    name = str(config.get("frostguard_process_name") or "Frostguard").strip() or "Frostguard"
+    name = frostguard_process_name(config)
     pids: list[int] = []
     for proc in find_processes(name):
         try:
@@ -225,30 +353,23 @@ def host_start(config: dict[str, Any]) -> dict[str, Any]:
         clear_gnbots_user_stop_suppress()
     except Exception:  # noqa: BLE001
         pass
+    label = frostguard_process_name(config)
     if process_running(config):
         return {
             "ok": True,
             "action": "start",
-            "message": "Frostguard already running.",
+            "message": f"{label} already running.",
             "pids": process_pids(config),
         }
-    explicit = str(config.get("frostguard_exe") or "").strip()
-    if explicit:
-        path = Path(explicit)
-        if not path.is_file():
-            return {"ok": False, "action": "start", "message": f"frostguard_exe not found: {path}"}
-    else:
-        discovered = resolve_frostguard_exe(config)
-        if discovered is None:
-            return {
-                "ok": False,
-                "action": "start",
-                "message": (
-                    "frostguard_exe is not set and Frostguard.exe was not found "
-                    "under %LOCALAPPDATA%\\Frostguard."
-                ),
-            }
-        path = discovered
+    path = launch_frostguard_exe(config)
+    if path is None:
+        install, exe_name = FROSTGUARD_APPS[frostguard_channel_name(config)]
+        where = rf"%LOCALAPPDATA%\{install}\{exe_name}"
+        return {
+            "ok": False,
+            "action": "start",
+            "message": f"{label}.exe was not found at {where}",
+        }
     try:
         subprocess.Popen(
             [str(path)],
@@ -262,7 +383,7 @@ def host_start(config: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": running,
         "action": "start",
-        "message": "Frostguard start requested." if running else "Frostguard start launched but process not seen yet.",
+        "message": f"{label} start requested." if running else f"{label} start launched but process not seen yet.",
         "pids": process_pids(config),
     }
 
@@ -274,8 +395,8 @@ def host_stop(config: dict[str, Any]) -> dict[str, Any]:
             "action": "stop",
             "message": "Frostguard host stop is Windows-only on this Sentinel build.",
         }
-    name = str(config.get("frostguard_process_name") or "Frostguard").strip() or "Frostguard"
-    exe_name = f"{name}.exe"
+    name = frostguard_process_name(config)
+    exe_name = name if name.lower().endswith(".exe") else f"{name}.exe"
     if process_running(config):
         try:
             from host_status import set_gnbots_user_stop_suppress
@@ -341,9 +462,44 @@ def host_action(config: dict[str, Any], action: str) -> dict[str, Any]:
     return {"ok": False, "action": action, "message": f"Unknown host action: {action}"}
 
 
+def _native_control(config: dict[str, Any], path: str, *, action: str) -> dict[str, Any] | None:
+    """Start or stop through /api/v1 when this Nightly Dev build has it.
+
+    Returns None so the caller can use the Telegram command server instead.
+    """
+    if not uses_native_api(config):
+        return None
+    endpoint = resolve_bridge_endpoint(config)
+    probe = api_request("GET", endpoint["identity"], endpoint["port"], "/api/v1/status", timeout=2.0)
+    if not native_api_ready(probe):
+        return None
+    if not probe.get("ok"):
+        return {
+            "ok": False,
+            "transport": "api",
+            "action": action,
+            "message": f"Frostguard API unavailable: {probe.get('error') or 'offline'}",
+            "pid": probe,
+        }
+    result = api_request("POST", endpoint["identity"], endpoint["port"], path)
+    data = result.get("data") if isinstance(result.get("data"), dict) else {}
+    message = str(data.get("message") or result.get("error") or action)
+    return {
+        "ok": bool(result.get("ok")),
+        "transport": "api",
+        "action": action,
+        "message": message,
+        "data": data,
+        "statusCode": result.get("statusCode"),
+    }
+
+
 def start_bot(config: dict[str, Any]) -> dict[str, Any]:
     if not bridge_enabled(config):
         return {"ok": False, "message": "frostguard_bridge_mode is disabled."}
+    native = _native_control(config, "/api/v1/bot/start", action="startbot")
+    if native is not None:
+        return native
     endpoint = resolve_bridge_endpoint(config)
     if not endpoint.get("chatId"):
         return {
@@ -364,12 +520,16 @@ def start_bot(config: dict[str, Any]) -> dict[str, Any]:
         "/startbot",
     )
     result["action"] = "startbot"
+    result["transport"] = "telegram"
     return result
 
 
 def stop_bot(config: dict[str, Any]) -> dict[str, Any]:
     if not bridge_enabled(config):
         return {"ok": False, "message": "frostguard_bridge_mode is disabled."}
+    native = _native_control(config, "/api/v1/bot/stop", action="stopbot")
+    if native is not None:
+        return native
     endpoint = resolve_bridge_endpoint(config)
     if not endpoint.get("chatId"):
         return {
@@ -390,6 +550,7 @@ def stop_bot(config: dict[str, Any]) -> dict[str, Any]:
         "/stopbot",
     )
     result["action"] = "stopbot"
+    result["transport"] = "telegram"
     return result
 
 
@@ -397,5 +558,21 @@ def pid_online(config: dict[str, Any]) -> bool:
     if not bridge_enabled(config):
         return False
     endpoint = resolve_bridge_endpoint(config)
+    if uses_native_api(config):
+        probe = api_request("GET", endpoint["identity"], endpoint["port"], "/api/v1/status", timeout=2.0)
+        if native_api_ready(probe):
+            return bool(probe.get("ok"))
     info = fetch_pid(endpoint["identity"], endpoint["port"])
     return bool(info.get("ok"))
+
+
+def automation_running(config: dict[str, Any]) -> bool | None:
+    """Nightly Dev /api/v1/status botRunning. None when that API is not on this build."""
+    if not bridge_enabled(config) or not uses_native_api(config):
+        return None
+    endpoint = resolve_bridge_endpoint(config)
+    probe = api_request("GET", endpoint["identity"], endpoint["port"], "/api/v1/status", timeout=2.0)
+    if not native_api_ready(probe) or not probe.get("ok"):
+        return None
+    data = probe.get("data") if isinstance(probe.get("data"), dict) else {}
+    return bool(data.get("botRunning"))

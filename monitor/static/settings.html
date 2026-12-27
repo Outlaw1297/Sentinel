@@ -16,7 +16,7 @@
 
   <title>Sentinel Settings</title>
 
-  <link rel="stylesheet" href="/static/styles.css?v=77">
+  <link rel="stylesheet" href="/static/styles.css?v=79">
 </head>
 <body>
   <div class="layout settings-layout">
@@ -320,7 +320,12 @@
       </div>
 
       <div class="settings-locked-banner hidden" id="restore-locked-banner"></div>
-      <div class="settings-locked-banner requires-admin hidden" id="restore-elevation-banner"></div>
+      <div class="settings-locked-banner requires-admin hidden" id="restore-elevation-banner">
+        <p id="restore-elevation-text"></p>
+        <div class="banner-actions">
+          <button class="btn btn-small" type="button" id="restore-elevate-btn">Restart elevated</button>
+        </div>
+      </div>
       <div class="settings-status controls-meta" id="restore-page-status"></div>
 
       <section class="panel restore-path-panel" id="restore-path-panel">
@@ -516,6 +521,6 @@
   </div>
 
   <script src="/static/restore-shared.js?v=6"></script>
-  <script src="/static/settings.js?v=74"></script>
+  <script src="/static/settings.js?v=78"></script>
 </body>
 </html>

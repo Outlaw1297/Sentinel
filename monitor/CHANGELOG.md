@@ -1,7 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.2.9 — 2026-12-27
 
+### Frostguard channels
+- Frostguard Stable, Nightly, and Nightly Dev are separate channels, each with its own install and workspace. The saved channel stays selected across restarts.
+- Nightly Dev Start and Stop use its local API. Stable and Nightly keep using Telegram.
+- Push notifications cover Frostguard errors and warnings.
+
+### Dashboard
+- A Run statistics page shows the Frostguard Nightly Dev task history, outcomes, and timings.
+- Account cards show the task each profile is running, its next task, last run, and next run.
+- Error and warning counts come from today's Frostguard task runs, and the state number is shown again.
+- Debug screenshot paths in the logs open the image, and a Debug screenshots tab lists the saved screenshots.
+
+### Emulators and startup
+- Fix settings also resets the Android display size and density over ADB.
+- Restart elevated relaunches Sentinel as Administrator while the bot keeps running.
+- APK downloads trust the Windows certificate store.
 - Auto-start and crash restart follow the active program. Frostguard is brought back the same way GnBots was, and GnBots stays stopped while Frostguard is selected.
 - The tray menu Launch and Close items follow the active program, Frostguard or GnBots.
 - Dashboard branding follows monitor/VERSION, so a source checkout of 0.2.8 no longer shows v0.2.7 from an older version.json.

@@ -223,23 +223,50 @@ class FrostguardBackend:
         status = workspace_status(workspace, channel=channel)
         endpoint = bridge.resolve_bridge_endpoint(config) if bridge.bridge_enabled(config) else {}
         pid_info: dict[str, Any] = {}
-        if bridge.bridge_enabled(config):
+        api_info: dict[str, Any] | None = None
+        if bridge.bridge_enabled(config) and bridge.uses_native_api(config):
+            probe = bridge.api_request(
+                "GET",
+                str(endpoint.get("identity") or status["identity"]),
+                int(endpoint.get("port") or status["localPort"]),
+                "/api/v1/status",
+                timeout=2.0,
+            )
+            if bridge.native_api_ready(probe):
+                data = probe.get("data") if isinstance(probe.get("data"), dict) else {}
+                api_info = {
+                    "ok": bool(probe.get("ok")),
+                    "botRunning": bool(data.get("botRunning")),
+                    "enabledAccounts": data.get("enabledAccounts"),
+                    "activeQueues": data.get("activeQueues"),
+                    "executingTasks": data.get("executingTasks"),
+                    "queuedTasks": data.get("queuedTasks"),
+                    "error": probe.get("error"),
+                }
+                pid_info = {"ok": bool(probe.get("ok")), "error": probe.get("error"), "transport": "api"}
+        if bridge.bridge_enabled(config) and not pid_info:
             pid_info = bridge.fetch_pid(endpoint.get("identity") or status["identity"], int(status["localPort"]))
-        return {
+            pid_info = {**pid_info, "transport": "telegram"}
+        summary = {
             "provider": self.provider_id,
             "online": self.is_online(config),
             "processRunning": self.is_process_running(config),
             "workspace": status,
             "bridgeMode": str(config.get("frostguard_bridge_mode") or "localhost"),
+            "control": "api" if api_info is not None else "telegram",
             "pid": {
                 "ok": bool(pid_info.get("ok")),
                 "pid": pid_info.get("pid"),
                 "error": pid_info.get("error"),
+                "transport": pid_info.get("transport") or "telegram",
             }
             if pid_info
             else None,
             "capabilities": self.capabilities.as_dict(),
         }
+        if api_info is not None:
+            summary["api"] = api_info
+        return summary
 
     def list_accounts(self, config: dict[str, Any]) -> list[dict[str, Any]]:
         from frostguard_workspace import list_profiles, resolve_workspace
@@ -299,6 +326,12 @@ class FrostguardBackend:
 
     def automation_active(self, config: dict[str, Any]) -> bool:
         """True only after Start Bot. An open Frostguard window is not automation."""
+        import frostguard_bridge as bridge
+
+        if bridge.uses_native_api(config):
+            running = bridge.automation_running(config)
+            if running is not None:
+                return running
         from frostguard_logs import frostguard_task_queue_running
         from frostguard_workspace import any_task_executing, resolve_workspace
 

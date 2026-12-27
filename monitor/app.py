@@ -2604,9 +2604,9 @@ def build_dashboard_payload(config: dict[str, Any], gnbots: dict[str, Any] | Non
     }
     if bot_provider == "frostguard":
         try:
-            from frostguard_bridge import process_pids
+            from frostguard_bridge import frostguard_channel_name, frostguard_process_name, process_pids
 
-            fg_name = str(config.get("frostguard_process_name") or "Frostguard").strip() or "Frostguard"
+            fg_name = frostguard_process_name(config)
             if not fg_name.lower().endswith(".exe"):
                 fg_name = f"{fg_name}.exe"
             fg_pids = process_pids(config)
@@ -2614,6 +2614,7 @@ def build_dashboard_payload(config: dict[str, Any], gnbots: dict[str, Any] | Non
                 "name": fg_name,
                 "running": bool(fg_pids),
                 "pid": fg_pids[0] if fg_pids else None,
+                "channel": frostguard_channel_name(config),
             }
         except Exception:  # noqa: BLE001
             bot_process = {"name": "Frostguard.exe", "running": False, "pid": None}
@@ -3098,6 +3099,129 @@ class FrostguardTaskPatch(BaseModel):
 
 class FrostguardCommandRequest(BaseModel):
     text: str
+
+
+def _frostguard_api_payload(path: str, *, timeout: float = 12.0) -> dict[str, Any]:
+    """Proxy one Nightly Dev read API. The workspace identity stays on the bot PC."""
+    from frostguard_bridge import native_api_get, native_api_ready, uses_native_api
+
+    if detect_bot_provider(config) != "frostguard":
+        raise HTTPException(status_code=409, detail="Run statistics are available while Frostguard is the active program.")
+    if not uses_native_api(config):
+        raise HTTPException(
+            status_code=503,
+            detail="Run statistics need the Frostguard Nightly Dev API.",
+        )
+    result = native_api_get(config, path, timeout=timeout)
+    if not native_api_ready(result) or not result.get("ok"):
+        detail = str(result.get("error") or "Frostguard statistics API is unavailable.")
+        raise HTTPException(status_code=503, detail=detail)
+    data = result.get("data")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="Frostguard statistics API returned no data.")
+    payload = dict(data)
+    payload.pop("workspaceId", None)
+    return payload
+
+
+def _stats_query(window: str | None, account_id: str | None) -> str:
+    chosen = str(window or "24h").strip()
+    if chosen not in {"24h", "3d", "7d"}:
+        raise HTTPException(status_code=400, detail="window must be 24h, 3d or 7d")
+    query = f"window={chosen}"
+    account = str(account_id or "").strip()
+    if account:
+        if not account.isdigit():
+            raise HTTPException(status_code=400, detail="accountId must be a number")
+        query += f"&accountId={account}"
+    return query
+
+
+@app.get("/stats")
+async def frostguard_stats_page() -> HTMLResponse:
+    html = (STATIC_DIR / "frostguard-stats" / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+
+@app.get("/api/frostguard/run-stats")
+async def frostguard_run_stats(
+    window: str = Query("24h"),
+    accountId: str | None = Query(None),
+) -> dict[str, Any]:
+    query = _stats_query(window, accountId)
+    return await asyncio.to_thread(_frostguard_api_payload, f"/api/v1/history/stats?{query}", timeout=20.0)
+
+
+@app.get("/api/frostguard/fleet-status")
+async def frostguard_fleet_status() -> dict[str, Any]:
+    return await asyncio.to_thread(_frostguard_api_payload, "/api/v1/status", timeout=8.0)
+
+
+@app.get("/api/frostguard/run-history")
+async def frostguard_run_history(
+    limit: int = Query(50),
+    accountId: str | None = Query(None),
+) -> dict[str, Any]:
+    capped = max(1, min(int(limit or 50), 200))
+    query = f"limit={capped}"
+    account = str(accountId or "").strip()
+    if account:
+        if not account.isdigit():
+            raise HTTPException(status_code=400, detail="accountId must be a number")
+        query += f"&accountId={account}"
+    return await asyncio.to_thread(_frostguard_api_payload, f"/api/v1/history?{query}", timeout=12.0)
+
+
+@app.get("/api/frostguard/snapshots")
+async def frostguard_snapshots(
+    profileId: str = Query(""),
+    category: str = Query(""),
+    q: str = Query(""),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(48, ge=1, le=120),
+    fresh: bool = Query(False),
+) -> dict[str, Any]:
+    from frostguard_activity import list_snapshots
+    from frostguard_workspace import resolve_workspace
+
+    return await asyncio.to_thread(
+        list_snapshots,
+        resolve_workspace(config),
+        profile_id=profileId,
+        category=category,
+        query=q,
+        offset=offset,
+        limit=limit,
+        fresh=fresh,
+    )
+
+
+@app.get("/api/frostguard/snapshots/image")
+async def frostguard_snapshot_image(path: str = Query(...), thumb: bool = Query(False)) -> Response:
+    from frostguard_activity import resolve_snapshot, snapshot_media_type, snapshot_thumbnail
+    from frostguard_workspace import resolve_workspace
+
+    try:
+        image = await asyncio.to_thread(resolve_snapshot, resolve_workspace(config), path)
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Screenshot not found") from exc
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if thumb:
+        data = await asyncio.to_thread(snapshot_thumbnail, image)
+        if data:
+            return Response(content=data, media_type="image/jpeg", headers=headers)
+    return FileResponse(image, media_type=snapshot_media_type(image), headers=headers)
+
+
+@app.get("/api/frostguard/snapshots/detail")
+async def frostguard_snapshot_detail(path: str = Query(...)) -> dict[str, Any]:
+    from frostguard_activity import snapshot_detail
+    from frostguard_workspace import resolve_workspace
+
+    try:
+        return await asyncio.to_thread(snapshot_detail, resolve_workspace(config), path)
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Screenshot not found") from exc
 
 
 @app.get("/api/frostguard/profiles")
@@ -4567,6 +4691,17 @@ async def restart_sentinel_monitor() -> dict[str, Any]:
     result = await asyncio.to_thread(restart_monitor_stack)
     if not result.get("ok"):
         raise HTTPException(status_code=503, detail=result.get("message") or "Restart failed.")
+    return result
+
+
+@app.post("/api/host/monitor/elevate")
+async def elevate_sentinel_monitor() -> dict[str, Any]:
+    """Relaunch the dashboard as Administrator so locked settings can be changed."""
+    from monitor_restart import elevate_monitor_stack
+
+    result = await asyncio.to_thread(elevate_monitor_stack)
+    if not result.get("ok"):
+        raise HTTPException(status_code=503, detail=result.get("message") or "Elevate failed.")
     return result
 
 

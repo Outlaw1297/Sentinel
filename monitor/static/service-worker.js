@@ -1,8 +1,11 @@
-const SHELL_CACHE = "sentinel-shell-v22";
+const SHELL_CACHE = "sentinel-shell-v29";
 const NETWORK_FIRST_STATIC = new Set([
   "/static/settings.js",
   "/static/app.js",
   "/static/restore-shared.js",
+  "/stats",
+  "/static/frostguard-stats/dashboard.css",
+  "/static/frostguard-stats/dashboard.js",
 ]);
 const NOTIFICATION_ICON = "/static/icons/notification-icon.png?v=1";
 const NOTIFICATION_BADGE = "/static/icons/notification-badge.png?v=1";
@@ -10,9 +13,10 @@ const SHELL_ASSETS = [
   "/",
   "/favicon.ico",
   "/favicon.png?v=7",
-  "/static/styles.css?v=77",
-  "/static/app.js?v=78",
-  "/static/settings.js?v=74",
+  "/static/styles.css?v=79",
+  "/static/app.js?v=84",
+  "/static/frostguard-snapshots.js?v=1",
+  "/static/settings.js?v=78",
   "/static/restore-shared.js?v=6",
   "/static/notifications.js?v=9",
   "/static/sentinel-icons.js?v=1",
@@ -50,7 +54,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (NETWORK_FIRST_STATIC.has(url.pathname) || url.pathname === "/") {
+  if (NETWORK_FIRST_STATIC.has(url.pathname) || url.pathname === "/" || url.pathname === "/stats") {
     event.respondWith(
       fetch(event.request)
         .then((response) => {

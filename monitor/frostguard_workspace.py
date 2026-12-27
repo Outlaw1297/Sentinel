@@ -39,30 +39,61 @@ _db_write_lock = threading.Lock()
 def default_workspace_root(*, channel: str = "stable") -> Path:
     """Typical Frostguard workspace: ~/.frostguard/workspaces/{channel}/default."""
     channel_name = (channel or "stable").strip().lower() or "stable"
-    if channel_name not in {"stable", "nightly"}:
+    if channel_name not in {"stable", "nightly", "nightly_dev"}:
         channel_name = "stable"
     return Path.home() / ".frostguard" / "workspaces" / channel_name / "default"
 
 
+def _workspace_tree_channel(path: Path, *, known_only: bool = True) -> str | None:
+    """Folder under ``workspaces/``.
+
+    ``known_only`` is the install Sentinel launches: stable, nightly, or nightly_dev.
+    Identity uses that folder name, so ``nightly_dev`` stays ``nightly_dev``.
+    """
+    parts = list(Path(path).parts)
+    folded = [part.casefold() for part in parts]
+    try:
+        index = folded.index("workspaces")
+    except ValueError:
+        return None
+    if index + 1 >= len(parts):
+        return None
+    name = parts[index + 1].strip()
+    if not name or name in {".", ".."}:
+        return None
+    if known_only and name.casefold() not in {"stable", "nightly", "nightly_dev"}:
+        return None
+    return name
+
+
 def resolve_workspace(config: dict[str, Any]) -> Path:
+    channel = str(config.get("frostguard_channel") or "stable").strip().lower() or "stable"
+    if channel not in {"stable", "nightly", "nightly_dev"}:
+        channel = "stable"
     override = str(config.get("frostguard_workspace") or "").strip()
     if override:
-        return Path(override).expanduser().resolve()
-    channel = str(config.get("frostguard_channel") or "stable").strip().lower() or "stable"
+        path = Path(override).expanduser()
+        detected = _workspace_tree_channel(path)
+        # A stable workspace path must not drive the Nightly application, and the reverse.
+        if detected is None or detected == channel:
+            return path.resolve()
     return default_workspace_root(channel=channel).resolve()
 
 
 def workspace_channel(config: dict[str, Any], workspace: Path | None = None) -> str:
-    """Channel directory name used for identity (stable|nightly)."""
-    pinned = str(config.get("frostguard_channel") or "").strip().lower()
-    if pinned in {"stable", "nightly"}:
-        return pinned
+    """Channel name Frostguard hashes into the workspace id.
+
+    The folder under ``workspaces/`` is the channel, including custom installs
+    such as ``nightly_dev``. A pinned stable/nightly setting must not replace
+    that name, or localhost ``/pid`` reports a workspaceId mismatch.
+    """
     root = workspace or resolve_workspace(config)
-    parts = [p.lower() for p in root.parts]
-    if "nightly" in parts:
-        return "nightly"
-    if "stable" in parts:
-        return "stable"
+    detected = _workspace_tree_channel(root, known_only=False)
+    if detected:
+        return detected
+    pinned = str(config.get("frostguard_channel") or "").strip().lower()
+    if pinned in {"stable", "nightly", "nightly_dev"}:
+        return pinned
     return "stable"
 
 

@@ -27,6 +27,7 @@ from frostguard_workspace import (
     set_task_enabled,
     tail_log_file,
     upsert_profile,
+    workspace_channel,
     workspace_identity,
     workspace_status,
 )
@@ -44,6 +45,15 @@ def test_resolve_workspace_override(tmp_path: Path):
     workspace.mkdir()
     resolved = resolve_workspace({"frostguard_workspace": str(workspace)})
     assert resolved == workspace.resolve()
+
+
+def test_custom_workspace_folder_is_the_identity_channel(tmp_path: Path):
+    root = tmp_path / ".frostguard" / "workspaces" / "nightly_dev" / "default"
+    root.mkdir(parents=True)
+    config = {"frostguard_channel": "nightly_dev", "frostguard_workspace": str(root)}
+    assert resolve_workspace(config) == root.resolve()
+    assert workspace_channel(config) == "nightly_dev"
+    assert workspace_identity(workspace_channel(config), root) == workspace_identity("nightly_dev", root.resolve())
 
 
 def test_workspace_identity_matches_channel_newline_root(tmp_path: Path):
@@ -332,3 +342,66 @@ def test_bridge_chat_id_falls_back_to_global_config(tmp_path: Path, monkeypatch)
         {"frostguard_workspace": str(workspace), "frostguard_channel": "stable"}
     )
     assert found == exe
+
+
+def test_nightly_is_a_separate_application(tmp_path: Path, monkeypatch):
+    local = tmp_path / "Local"
+    stable = local / "Frostguard" / "Frostguard.exe"
+    nightly = local / "Frostguard Nightly" / "Frostguard Nightly.exe"
+    stable.parent.mkdir(parents=True)
+    nightly.parent.mkdir(parents=True)
+    stable.write_bytes(b"stable")
+    nightly.write_bytes(b"nightly")
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    home = tmp_path / "home"
+
+    def _workspace_root(*, channel: str = "stable") -> Path:
+        return home / ".frostguard" / "workspaces" / channel / "default"
+
+    monkeypatch.setattr("frostguard_workspace.default_workspace_root", _workspace_root)
+    stable_workspace = _workspace_root(channel="stable")
+    stable_workspace.mkdir(parents=True)
+
+    from frostguard_bridge import frostguard_process_name, launch_frostguard_exe, resolve_frostguard_exe
+
+    nightly_cfg = {
+        "frostguard_channel": "nightly",
+        "frostguard_exe": str(stable),
+        "frostguard_process_name": "Frostguard",
+        "frostguard_workspace": str(stable_workspace),
+    }
+    assert resolve_frostguard_exe(nightly_cfg) == nightly
+    assert launch_frostguard_exe(nightly_cfg) == nightly
+    assert frostguard_process_name(nightly_cfg) == "Frostguard Nightly"
+    assert resolve_workspace(nightly_cfg) == _workspace_root(channel="nightly").resolve()
+
+    stable_cfg = {
+        "frostguard_channel": "stable",
+        "frostguard_exe": str(nightly),
+        "frostguard_process_name": "Frostguard Nightly",
+        "frostguard_workspace": str(tmp_path / ".frostguard" / "workspaces" / "nightly" / "default"),
+    }
+    assert launch_frostguard_exe(stable_cfg) == stable
+    assert frostguard_process_name(stable_cfg) == "Frostguard"
+    assert resolve_workspace(stable_cfg) == _workspace_root(channel="stable").resolve()
+
+    dev = local / "Frostguard Nightly Dev" / "Frostguard Nightly Dev.exe"
+    dev.parent.mkdir()
+    dev.write_bytes(b"dev")
+    dev_cfg = {
+        "frostguard_channel": "nightly_dev",
+        "frostguard_exe": str(stable),
+        "frostguard_process_name": "Frostguard",
+        "frostguard_workspace": str(stable_workspace),
+    }
+    assert resolve_frostguard_exe(dev_cfg) == dev
+    assert launch_frostguard_exe(dev_cfg) == dev
+    assert frostguard_process_name(dev_cfg) == "Frostguard Nightly Dev"
+    assert resolve_workspace(dev_cfg) == _workspace_root(channel="nightly_dev").resolve()
+
+    custom = tmp_path / "custom-nightly"
+    custom.mkdir()
+    kept = resolve_workspace(
+        {"frostguard_channel": "nightly", "frostguard_workspace": str(custom)}
+    )
+    assert kept == custom.resolve()

@@ -61,6 +61,19 @@ function Get-TrayBotProvider {
     return "gnbots"
 }
 
+function Get-TrayProgramName {
+    $scriptPath = Join-Path $ScriptsDir "frostguard-process.ps1"
+    if (Test-Path $scriptPath) {
+        try {
+            $info = & $scriptPath -Action Provider | ConvertFrom-Json
+            if ([string]$info.provider -eq "frostguard" -and $info.process) {
+                return [string]$info.process
+            }
+        } catch {}
+    }
+    return "GnBots"
+}
+
 function Test-AnotherTrayRunning {
     if (-not (Test-Path $TrayLock)) { return $false }
     try {
@@ -546,7 +559,7 @@ function Invoke-TrayAction([string]$Action) {
             }
             "stop" { Start-TrayScript "stop-monitor-stack.ps1" @("-Quiet") | Out-Null }
             "stop_all" {
-                $closing = if ((Get-TrayBotProvider) -eq "frostguard") { "Frostguard" } else { "GnBots" }
+                $closing = Get-TrayProgramName
                 Send-MonitorNotification "Stack stopping" "Monitor, watcher, and $closing are being closed." "stack_stopped"
                 Start-TrayScript "stop-monitor-stack.ps1" @("-IncludeGnBots", "-Quiet") | Out-Null
                 Start-Sleep -Seconds 1
@@ -566,7 +579,8 @@ function Invoke-TrayAction([string]$Action) {
                 Start-Sleep -Seconds 1
                 if ($ok) {
                     if ($frostguard) {
-                        Send-MonitorNotification "Frostguard closed" "Frostguard was closed from the tray." "frostguard_closed"
+                        $closed = Get-TrayProgramName
+                        Send-MonitorNotification "$closed closed" "$closed was closed from the tray." "frostguard_closed"
                     } else {
                         Send-MonitorNotification "GnBots closed" "GnBots.exe was closed from the tray." "gnbots_closed"
                     }
@@ -602,7 +616,7 @@ $restartItem.Add_Click({
         ""
         "The tray icon will disappear briefly while the watcher and dashboard restart."
         $(if ((Get-TrayBotProvider) -eq "frostguard") {
-            "Frostguard closes and starts again when it is running."
+            "$(Get-TrayProgramName) closes and starts again when it is running."
         } else {
             "GnBots keeps running."
         })
@@ -624,7 +638,7 @@ $stopItem.Add_Click({
 
 $stopAllItem = $menu.Items.Add("Stop everything")
 $stopAllItem.Add_Click({
-    $closing = if ((Get-TrayBotProvider) -eq "frostguard") { "Frostguard" } else { "GnBots" }
+    $closing = Get-TrayProgramName
     if (Confirm-TrayAction "Stop everything?`n`nMonitor, watcher, and $closing will be closed.") {
         Invoke-TrayAction "stop_all"
     }
@@ -637,14 +651,14 @@ $launchBotItem.Add_Click({ Invoke-TrayAction "start_bot" })
 
 $closeBotItem = $menu.Items.Add("Close GnBots")
 $closeBotItem.Add_Click({
-    $program = if ((Get-TrayBotProvider) -eq "frostguard") { "Frostguard" } else { "GnBots" }
+    $program = Get-TrayProgramName
     if (Confirm-TrayAction "Close $program?") {
         Invoke-TrayAction "stop_bot"
     }
 })
 
 $menu.Add_Opening({
-    $program = if ((Get-TrayBotProvider) -eq "frostguard") { "Frostguard" } else { "GnBots" }
+    $program = Get-TrayProgramName
     $launchBotItem.Text = "Launch $program"
     $closeBotItem.Text = "Close $program"
 })

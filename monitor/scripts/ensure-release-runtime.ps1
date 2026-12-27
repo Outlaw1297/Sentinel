@@ -17,9 +17,19 @@ $releaseConfig = Join-Path $ReleaseDir "config.json"
 $exampleConfig = Join-Path $ReleaseDir "config.example.json"
 
 if (Test-Path $devConfig) {
-    Copy-Item $devConfig $releaseConfig -Force
+    if (-not (Test-Path $releaseConfig)) {
+        Copy-Item -LiteralPath $devConfig -Destination $releaseConfig -Force
+    } else {
+        $devTime = (Get-Item -LiteralPath $devConfig).LastWriteTimeUtc
+        $releaseTime = (Get-Item -LiteralPath $releaseConfig).LastWriteTimeUtc
+        if ($devTime -gt $releaseTime) {
+            Copy-Item -LiteralPath $devConfig -Destination $releaseConfig -Force
+        } elseif ($releaseTime -gt $devTime) {
+            Copy-Item -LiteralPath $releaseConfig -Destination $devConfig -Force
+        }
+    }
 } elseif (-not (Test-Path $releaseConfig) -and (Test-Path $exampleConfig)) {
-    Copy-Item $exampleConfig $releaseConfig -Force
+    Copy-Item -LiteralPath $exampleConfig -Destination $releaseConfig -Force
 }
 
 New-Item -ItemType Directory -Path (Join-Path $ReleaseDir "logs") -Force | Out-Null

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -50,6 +51,62 @@ def _make_workspace(tmp_path: Path) -> Path:
     return workspace
 
 
+def test_shared_emulator_screenshot_follows_the_log_slot(tmp_path: Path):
+    workspace = _make_workspace(tmp_path)
+    conn = sqlite3.connect(workspace / "frostguard.db")
+    conn.execute("INSERT INTO Profile VALUES (12, 'Archer', 1, 2)")
+    conn.commit()
+    conn.close()
+    logs = workspace / "logs"
+    logs.mkdir()
+    (logs / "frostguard.log").write_text(
+        "\n".join(
+            [
+                "2026-11-14T09:37:35.109-07:00 INFO  [main] dev.frostguard.app.bootstrap.Main - Initializing Frostguard with workspace example",
+                "2026-11-14T09:40:00.000-07:00 INFO  [TaskQueue-Alpha] d.frostguard.engine.emulator.EmulatorController - Alpha got slot dev 2, 1/1",
+                "2026-11-14T09:40:01.000-07:00 INFO  [TaskQueue-Archer] dev.frostguard.engine.schedule.TaskQueue - Archer - Interrupted waiting for slot",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    config = {"frostguard_workspace": str(workspace), "frostguard_channel": "nightly"}
+    with patch("emulator_backend.get_emulator_backend") as mock_get:
+        backend = MagicMock()
+        backend.running_indexes.return_value = {2}
+        mock_get.return_value = backend
+        with patch("frostguard_logs.frostguard_task_queue_running", return_value=True):
+            with patch("frostguard_bridge.process_running", return_value=True):
+                slice_payload = build_frostguard_dashboard_slice(config)
+    accounts = {row["name"]: row for row in slice_payload["accounts"]}
+    assert accounts["Alpha"]["inSession"] is True
+    assert accounts["Archer"]["inSession"] is False
+
+
+def test_shared_emulator_without_a_slot_uses_the_newer_account_log(tmp_path: Path):
+    workspace = _make_workspace(tmp_path)
+    conn = sqlite3.connect(workspace / "frostguard.db")
+    conn.execute("INSERT INTO Profile VALUES (12, 'Archer', 1, 2)")
+    conn.commit()
+    conn.close()
+    logs = workspace / "logs"
+    logs.mkdir()
+    (logs / "account_Archer_12.log").write_text("newer\n", encoding="utf-8")
+    older = logs / "account_Alpha_10.log"
+    older.write_text("older\n", encoding="utf-8")
+    old_stamp = older.stat().st_mtime - 60
+    os.utime(older, (old_stamp, old_stamp))
+    config = {"frostguard_workspace": str(workspace), "frostguard_channel": "nightly"}
+    with patch("emulator_backend.get_emulator_backend") as mock_get:
+        backend = MagicMock()
+        backend.running_indexes.return_value = {2}
+        mock_get.return_value = backend
+        with patch("frostguard_bridge.process_running", return_value=False):
+            slice_payload = build_frostguard_dashboard_slice(config)
+    accounts = {row["name"]: row for row in slice_payload["accounts"]}
+    assert accounts["Archer"]["inSession"] is True
+    assert accounts["Alpha"]["inSession"] is False
+
+
 def test_dashboard_slice_accounts_and_issues(tmp_path: Path):
     workspace = _make_workspace(tmp_path)
     config = {"frostguard_workspace": str(workspace), "frostguard_channel": "stable"}
@@ -67,7 +124,7 @@ def test_dashboard_slice_accounts_and_issues(tmp_path: Path):
     assert accounts["10"]["isRunning"] is True
     assert accounts["11"]["inSession"] is False
     assert any(issue.get("title") == "Stuck" for issue in accounts["10"]["issues"])
-    assert slice_payload["botActive"] is True  # lock + db
+    assert slice_payload["botActive"] is False
 
 
 def test_command_router_frostguard_path(client, tmp_path: Path):

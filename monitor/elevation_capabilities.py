@@ -117,7 +117,7 @@ _CAPABILITY_INDEX: dict[str, dict[str, Any]] = {row["id"]: row for row in CAPABI
 
 ADMIN_REQUIRED_MESSAGE = (
     "This action requires Sentinel running as Administrator. "
-    "Restart via StartGnBotStack.bat and approve UAC."
+    "Use Restart elevated and approve UAC."
 )
 BOT_ACTIVE_MESSAGE = "Stop the bot from the dashboard before using this feature."
 LD_CONFIG_LOCKED_MESSAGE = (

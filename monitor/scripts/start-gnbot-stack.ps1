@@ -37,9 +37,9 @@ function Write-Info([string]$Message) {
 }
 
 function Sync-ReleaseConfigFromDashboard {
-    # The packaged tree under monitor\dist has its own config.json. The
-    # dashboard setting lives in monitor\config.json. Copy it before startup
-    # so the program that launches is the one selected in settings.
+    # The packaged app and monitor\config.json are two copies of the same
+    # settings. Keep the copy that was saved last so a Nightly Dev selection
+    # is not replaced by an older stable file on the next startup.
     $releaseName = Split-Path -Leaf $MonitorRoot
     $parentName = Split-Path -Leaf (Split-Path -Parent $MonitorRoot)
     if ($releaseName -ne "GnBotsMonitor-Release" -or $parentName -ne "dist") { return }
@@ -47,13 +47,21 @@ function Sync-ReleaseConfigFromDashboard {
     if (-not (Test-Path -LiteralPath $dashboardConfig)) { return }
     if (-not (Test-Path -LiteralPath $ConfigPath)) {
         Copy-Item -LiteralPath $dashboardConfig -Destination $ConfigPath -Force
+        Write-Info "Created release config from dashboard config."
         return
     }
     $dashboardFull = (Resolve-Path -LiteralPath $dashboardConfig).Path
     $localFull = (Resolve-Path -LiteralPath $ConfigPath).Path
     if ($dashboardFull -eq $localFull) { return }
-    Copy-Item -LiteralPath $dashboardConfig -Destination $ConfigPath -Force
-    Write-Info "Using dashboard config for the startup program."
+    $dashboardTime = (Get-Item -LiteralPath $dashboardConfig).LastWriteTimeUtc
+    $localTime = (Get-Item -LiteralPath $ConfigPath).LastWriteTimeUtc
+    if ($dashboardTime -gt $localTime) {
+        Copy-Item -LiteralPath $dashboardConfig -Destination $ConfigPath -Force
+        Write-Info "Using newer dashboard config for the startup program."
+    } elseif ($localTime -gt $dashboardTime) {
+        Copy-Item -LiteralPath $ConfigPath -Destination $dashboardConfig -Force
+        Write-Info "Keeping newer release config for the startup program."
+    }
 }
 
 function Get-Config {
@@ -80,6 +88,159 @@ function Resolve-StartupProvider([object]$Config) {
         }
     }
     return "gnbots"
+}
+
+function Test-ProcessElevated([int]$ProcessId) {
+    if ($ProcessId -le 0) { return $false }
+    if (-not ("Sentinel_ProcessElevation" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class Sentinel_ProcessElevation {
+    [DllImport("kernel32.dll")]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool OpenProcessToken(IntPtr proc, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool GetTokenInformation(IntPtr token, int cls, out int elev, int len, out int ret);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    public static bool IsElevated(int pid) {
+        IntPtr proc = OpenProcess(0x1000, false, pid);
+        if (proc == IntPtr.Zero) return false;
+        try {
+            IntPtr token;
+            if (!OpenProcessToken(proc, 0x0008, out token)) return false;
+            try {
+                int elev;
+                int ret;
+                if (!GetTokenInformation(token, 20, out elev, 4, out ret)) return false;
+                return elev != 0;
+            } finally { CloseHandle(token); }
+        } finally { CloseHandle(proc); }
+    }
+}
+"@ -ErrorAction Stop
+    }
+    return [Sentinel_ProcessElevation]::IsElevated($ProcessId)
+}
+
+function Get-CommandArguments([string]$CommandLine, [string]$ExePath) {
+    if (-not $CommandLine) { return @() }
+    if (-not ("Sentinel_CommandLineSplit" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class Sentinel_CommandLineSplit {
+    [DllImport("shell32.dll", SetLastError=true)]
+    static extern IntPtr CommandLineToArgvW([MarshalAs(UnmanagedType.LPWStr)] string cmd, out int argc);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr hMem);
+    public static string[] Split(string commandLine) {
+        int argc;
+        IntPtr argv = CommandLineToArgvW(commandLine, out argc);
+        if (argv == IntPtr.Zero) return new string[0];
+        try {
+            string[] args = new string[argc];
+            for (int i = 0; i < argc; i++) {
+                IntPtr item = Marshal.ReadIntPtr(argv, i * IntPtr.Size);
+                args[i] = Marshal.PtrToStringUni(item);
+            }
+            return args;
+        } finally { LocalFree(argv); }
+    }
+}
+"@ -ErrorAction Stop
+    }
+    $parts = @([Sentinel_CommandLineSplit]::Split($CommandLine))
+    if ($parts.Count -le 1) { return @() }
+    return @($parts | Select-Object -Skip 1)
+}
+
+function Get-DashboardWorkDir([string]$ExePath, [string[]]$Arguments) {
+    $runsApp = $false
+    foreach ($arg in $Arguments) {
+        if ($arg -and $arg -like "*app.py") {
+            $runsApp = $true
+            if ([IO.Path]::IsPathRooted($arg)) { return (Split-Path -Parent $arg) }
+        }
+    }
+    if ($runsApp) {
+        $appHere = Join-Path $MonitorRoot "app.py"
+        if (Test-Path -LiteralPath $appHere) { return $MonitorRoot }
+        $devApp = Join-Path (Split-Path -Parent (Split-Path -Parent $MonitorRoot)) "app.py"
+        if (Test-Path -LiteralPath $devApp) { return (Split-Path -Parent $devApp) }
+    }
+    if ($ExePath) { return (Split-Path -Parent $ExePath) }
+    return $MonitorRoot
+}
+
+function Get-PortOwnerPid([int]$Port) {
+    # Get-NetTCPConnection does not see this listener. netstat does, and the
+    # accepting process owns the local side of connections on the dashboard port.
+    $counts = @{}
+    foreach ($line in @(netstat.exe -ano -p tcp)) {
+        if ($line -notmatch ":$Port\s") { continue }
+        if ($line -match "^\s*TCP\s+\S+:$Port\s+\S+\s+(\S+)\s+(\d+)\s*$") {
+            $pidValue = [int]$Matches[2]
+            if ($pidValue -le 0) { continue }
+            if ($Matches[1] -eq "LISTENING") { return $pidValue }
+            if (-not $counts.ContainsKey($pidValue)) { $counts[$pidValue] = 0 }
+            $counts[$pidValue]++
+        }
+    }
+    $best = 0
+    $bestCount = 0
+    foreach ($key in @($counts.Keys)) {
+        if ([int]$counts[$key] -gt $bestCount) {
+            $best = [int]$key
+            $bestCount = [int]$counts[$key]
+        }
+    }
+    return $best
+}
+
+function Restart-UnelevatedDashboard([int]$Port) {
+    if (-not (Test-IsAdmin)) {
+        Write-Info "Dashboard elevate skipped: this startup is not Administrator."
+        return $false
+    }
+    $ownerPid = Get-PortOwnerPid $Port
+    if ($ownerPid -le 0) {
+        Write-Info "No dashboard process found on port $Port."
+        return $false
+    }
+    $already = Test-ProcessElevated $ownerPid
+    Write-Info "Dashboard on port $Port is PID $ownerPid elevated=$already."
+    if ($already) { return $false }
+
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue
+    $exe = if ($proc) { [string]$proc.ExecutablePath } else { "" }
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe)) {
+        Write-Info "Dashboard PID $ownerPid is not elevated, and its program path could not be read."
+        return $false
+    }
+    $argList = @(Get-CommandArguments -CommandLine ([string]$proc.CommandLine) -ExePath $exe)
+    $workDir = Get-DashboardWorkDir -ExePath $exe -Arguments $argList
+    Write-Info "Restarting dashboard PID $ownerPid as Administrator ($exe)."
+    Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+    $startParams = @{
+        FilePath         = $exe
+        WorkingDirectory = $workDir
+        WindowStyle      = "Hidden"
+    }
+    if ($argList.Count -gt 0) { $startParams.ArgumentList = $argList }
+    Start-Process @startParams | Out-Null
+    Start-Sleep -Seconds 2
+    $newPid = Get-PortOwnerPid $Port
+    if ($newPid -gt 0) {
+        $newElevated = Test-ProcessElevated $newPid
+        Write-Info "Replacement dashboard PID $newPid elevated=$newElevated."
+        return [bool]$newElevated
+    }
+    Write-Info "Replacement dashboard has not opened port $Port yet."
+    return $true
 }
 
 function Test-MonitorHealthy([int]$Port) {
@@ -185,10 +346,21 @@ Write-Info "Preparing services..."
 Start-Watcher | Out-Null
 
 Write-Info "Ensuring monitor on port $dashboardPort ..."
-if (Test-MonitorHealthy $dashboardPort) {
-    & $StartScript -Quiet
-} else {
-    & $StartScript -Quiet -ForceRestart
+$relaunchedElevated = $false
+if ($elevation.isAdmin) {
+    $relaunchedElevated = Restart-UnelevatedDashboard $dashboardPort
+}
+if (-not $relaunchedElevated) {
+    $ownerPid = Get-PortOwnerPid $dashboardPort
+    $ownerElevated = ($ownerPid -gt 0) -and (Test-ProcessElevated $ownerPid)
+    if ($elevation.isAdmin -and (Test-MonitorHealthy $dashboardPort) -and -not $ownerElevated) {
+        Write-Info "Dashboard is still not Administrator. Replacing it with the elevated monitor ..."
+        & $StartScript -Quiet -ForceRestart
+    } elseif (Test-MonitorHealthy $dashboardPort) {
+        & $StartScript -Quiet
+    } else {
+        & $StartScript -Quiet -ForceRestart
+    }
 }
 if ($LASTEXITCODE -ne 0) {
     Write-Info "start-stack.ps1 returned exit $LASTEXITCODE (continuing if monitor is healthy)."

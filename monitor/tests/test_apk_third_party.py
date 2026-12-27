@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from apk_third_party import (
     _apk20_pick_variant,
+    _ssl_context,
     check_third_party_apk_remote,
     ensure_apk_third_party_defaults,
     map_xapk_split_to_cache_name,
@@ -61,6 +62,12 @@ def _write_tiny_xapk(
         for file_name, payload in files:
             archive.writestr(file_name, payload)
         archive.writestr("icon.png", b"png")
+
+
+def test_third_party_http_uses_windows_certificate_store():
+    import ssl
+
+    assert isinstance(_ssl_context(), ssl.SSLContext)
 
 
 def test_third_party_enabled_toggle():

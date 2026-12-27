@@ -6,6 +6,8 @@ let refreshIntervalActiveMs = 5000;
 let refreshIntervalHiddenMs = 120000;
 let screenshotIntervalMs = 60000;
 let lastPayload = null;
+let elevateNotice = "";
+let elevateNoticeUntil = 0;
 let commandCatalog = null;
 let commandBusy = false;
 let accountToggleBusy = false;
@@ -74,6 +76,7 @@ const els = {
   updateAvailableApk: document.getElementById("update-available-apk"),
   updateAvailableDismiss: document.getElementById("update-available-dismiss"),
   restartSentinelBtn: document.getElementById("restart-sentinel-btn"),
+  elevateSentinelBtn: document.getElementById("elevate-sentinel-btn"),
   addAccountOpen: document.getElementById("add-account-open"),
 };
 
@@ -132,7 +135,11 @@ function normalizeWatcherForShutdown(watcher, stack) {
 }
 
 function programName(payload = lastPayload) {
-  return payload?.botProvider === "frostguard" ? "Frostguard" : "GnBots";
+  if (payload?.botProvider !== "frostguard") return "GnBots";
+  const channel = String(payload?.botProcess?.channel || payload?.frostguard?.workspace?.channel || "").toLowerCase();
+  if (channel === "nightly_dev") return "Frostguard Nightly Dev";
+  if (channel === "nightly") return "Frostguard Nightly";
+  return "Frostguard";
 }
 
 function programExe(payload = lastPayload) {
@@ -298,12 +305,8 @@ function renderStack(stack) {
       className: watcher.running ? "ok" : "warn",
     },
     {
-      label: elevation.requiresAdmin
-        ? elevation.isAdmin
-          ? "Sentinel · elevated"
-          : "Sentinel · needs elevation"
-        : "Sentinel · standard",
-      className: elevation.ready ? "ok" : "warn",
+      label: elevation.isAdmin ? "Sentinel · elevated" : "Sentinel · not elevated",
+      className: elevation.isAdmin ? "ok" : "warn",
     },
   ];
 
@@ -645,6 +648,11 @@ function updateControlsDisabled() {
   if (els.restartSentinelBtn) {
     els.restartSentinelBtn.disabled = commandBusy;
   }
+  if (els.elevateSentinelBtn) {
+    const elevation = lastPayload?.stack?.monitorElevation || lastPayload?.stack?.elevatedTasks || {};
+    els.elevateSentinelBtn.classList.toggle("hidden", elevation.isAdmin !== false);
+    els.elevateSentinelBtn.disabled = commandBusy;
+  }
   updateHostButtons(lastPayload?.stack);
 }
 
@@ -771,9 +779,24 @@ function logLineHtml(line) {
         <span class="time">${line.time}</span>
         <span class="level">[${line.level}]</span>
         <span class="account">${escapeHtml(accountLabel)}</span>
-        <span class="message">${escapeHtml(line.message)}</span>
+        <span class="message">${logMessageHtml(line)}</span>
       </div>
     </div>`;
+}
+
+function logMessageHtml(line) {
+  const message = String(line.message ?? "");
+  if (line.source !== "frostguard" || !window.FrostguardSnapshots) return escapeHtml(message);
+  const pattern = /logs[/\\]snapshot[/\\]([^\s;,"')]+?\.(?:png|jpe?g|webp))/gi;
+  let html = "";
+  let last = 0;
+  for (const match of message.matchAll(pattern)) {
+    const path = match[1].replaceAll("\\", "/");
+    html += escapeHtml(message.slice(last, match.index));
+    html += `<a class="log-snapshot-link" href="${escapeHtml(window.FrostguardSnapshots.imageUrl(path))}" data-snapshot-path="${escapeHtml(path)}" title="Open debug screenshot">${escapeHtml(match[0])}</a>`;
+    last = match.index + match[0].length;
+  }
+  return html + escapeHtml(message.slice(last));
 }
 
 function logLineAccountLabel(line) {
@@ -992,6 +1015,23 @@ function renderAccountSwitchOcrNotice(payload) {
 
 function renderLogs(payload) {
   syncLogAccountFilterOptions(payload.accounts || []);
+  const snapshotsAvailable = payload.botProvider === "frostguard" && Boolean(window.FrostguardSnapshots);
+  document.querySelector('[data-log-tab="snapshots"]')?.classList.toggle("hidden", !snapshotsAvailable);
+  if (logTabMode === "snapshots" && !snapshotsAvailable) logTabMode = "issues";
+  const showSnapshots = logTabMode === "snapshots";
+  els.logList.classList.toggle("hidden", showSnapshots);
+  els.logLevelFilter?.classList.toggle("hidden", showSnapshots);
+  els.clearErrorsBtn?.classList.toggle("hidden", showSnapshots);
+  if (els.logSearch) els.logSearch.placeholder = showSnapshots ? "Search screenshots…" : "Search logs…";
+  window.FrostguardSnapshots?.setVisible(showSnapshots);
+  if (showSnapshots) {
+    const account = (payload.accounts || []).find((row) => String(row.name || "").trim() === logAccountFilter);
+    window.FrostguardSnapshots.update({
+      profileId: account ? String(account.id) : "",
+      query: els.logSearch?.value || "",
+    });
+    return;
+  }
   const tabMode = logTabMode;
   const levelFilter = logLevelFilter;
   const query = els.logSearch?.value || "";
@@ -1146,6 +1186,38 @@ function setAccountMeta(node, className, label, value, hidden = false) {
   if (cell && !hidden) cell.textContent = String(value);
 }
 
+function parseRunTime(value) {
+  if (!value) return null;
+  // Frostguard sends bot-PC local time, sometimes with nanoseconds.
+  const date = new Date(String(value).replace(/(\.\d{3})\d+/, "$1"));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatRunClock(date) {
+  const clock = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (date.toDateString() === new Date().toDateString()) return clock;
+  return `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${clock}`;
+}
+
+function formatRunTime(value, { relative = false } = {}) {
+  const date = parseRunTime(value);
+  if (!date) return "—";
+  const text = formatRunClock(date);
+  if (!relative) return text;
+  const minutes = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
+  if (minutes < 1) return `${text} (just now)`;
+  if (minutes < 60) return `${text} (${minutes}m ago)`;
+  if (minutes < 1440) return `${text} (${Math.floor(minutes / 60)}h ${minutes % 60}m ago)`;
+  return text;
+}
+
+function formatNextRun(account) {
+  const date = parseRunTime(account.nextRunAt);
+  if (!date) return "—";
+  const text = date.getTime() <= Date.now() ? `Due since ${formatRunClock(date)}` : formatRunClock(date);
+  return account.nextRunSource === "history" && !account.queueActive ? `${text} · paused` : text;
+}
+
 function setAccountStatCell(node, className, value, tone) {
   const cell = node.querySelector(className);
   if (!cell) return;
@@ -1218,11 +1290,23 @@ function renderAccounts(accounts) {
     const frostguard = lastPayload?.botProvider === "frostguard";
     if (frostguard) {
       const accountName = String(account.characterName || account.name || "").trim();
-      setAccountMeta(node, ".action", "Alliance", account.alliance || "—");
-      setAccountMeta(node, ".uptime-today", "State", account.state || "—");
-      setAccountMeta(node, ".switch-name", "Account name", accountName || "—");
-      setAccountMeta(node, ".runtime", "Player id", account.playerId || "—");
-      setAccountMeta(node, ".runs-today", "", "", true);
+      const task = String(account.activeAction || account.currentTask || "").trim();
+      const nextTask = String(account.nextTask || "").trim();
+      setAccountMeta(node, ".action", "Task", task || "—");
+      setAccountMeta(node, ".uptime-today", "Next task", nextTask || "—");
+      setAccountMeta(node, ".last-run", "Last run", formatRunTime(account.lastRunAt, { relative: true }));
+      setAccountMeta(node, ".next-run", "Next run", formatNextRun(account));
+      const lastRun = node.querySelector(".last-run");
+      if (lastRun && account.lastRunTask) lastRun.title = account.lastRunTask;
+      const nextRun = node.querySelector(".next-run");
+      if (nextRun && account.nextRunAt) {
+        nextRun.title = account.nextRunSource === "history"
+          ? `Scheduled for ${account.nextRunTask || "the next task"} when the queue runs`
+          : account.nextRunTask || "";
+      }
+      setAccountMeta(node, ".switch-name", "Alliance", account.alliance || "—");
+      setAccountMeta(node, ".runtime", "Account name", accountName || "—");
+      setAccountMeta(node, ".runs-today", "State", account.state || "—");
     } else {
       node.querySelector(".action").textContent = account.activeAction || "—";
       setAccountStatCell(
@@ -1242,7 +1326,11 @@ function renderAccounts(accounts) {
     const runsToday = stats.runsToday || 0;
     const errorsToday = stats.errorsToday || 0;
     const warningsToday = stats.warningsToday || 0;
-    setAccountStatCell(node, ".runs-today", runsToday, "");
+    if (!frostguard) setAccountStatCell(node, ".runs-today", runsToday, "");
+    if (stats.source === "runs") {
+      node.querySelector(".errors-today").title = "Failed task runs today";
+      node.querySelector(".warnings-today").title = "Task runs with warnings today";
+    }
     setAccountStatCell(
       node,
       ".errors-today",
@@ -1576,6 +1664,8 @@ function render(payload) {
   }
 
   const frostguard = payload.botProvider === "frostguard";
+  const statsLink = document.getElementById("stats-link");
+  if (statsLink) statsLink.classList.toggle("hidden", !frostguard);
   const apiOnline = frostguard ? Boolean(payload.botOnline || payload.botProcess?.running) : Boolean(payload.gnbotsOnline);
   const processUp = frostguard ? Boolean(payload.botProcess?.running) : Boolean(payload.gnbotsProcessRunning);
   if (apiOnline && processUp) {
@@ -1615,7 +1705,9 @@ function render(payload) {
   scheduleRefresh();
 
   const elevation = payload.stack?.monitorElevation || payload.stack?.elevatedTasks || {};
-  if (elevation.message) {
+  if (elevateNotice && Date.now() < elevateNoticeUntil) {
+    setHostStatus(elevateNotice, "pending");
+  } else if (elevation.message) {
     setHostStatus(elevation.message, elevation.ready ? "ok" : "warn");
   } else if (payload.stack?.watcher?.lastMessage) {
     setHostStatus(payload.stack.watcher.lastMessage, payload.stack.watcher.running ? "ok" : "warn");
@@ -2069,6 +2161,37 @@ els.updateAvailableDismiss?.addEventListener("click", () => {
     localStorage.setItem(UPDATE_BANNER_DISMISS_KEY, fingerprint);
   }
   els.updateAvailableBanner?.classList.add("hidden");
+});
+
+els.elevateSentinelBtn?.addEventListener("click", async () => {
+  if (commandBusy) return;
+  if (
+    !window.confirm(
+      "Restart Sentinel as Administrator?\n\nWindows will ask for approval. The dashboard disconnects briefly. The bot keeps running."
+    )
+  ) {
+    return;
+  }
+
+  commandBusy = true;
+  elevateNotice = "Approve the Administrator prompt. The dashboard will disconnect briefly.";
+  elevateNoticeUntil = Date.now() + 60000;
+  updateControlsDisabled();
+  setHostStatus(elevateNotice, "pending");
+
+  try {
+    const response = await fetch("/api/host/monitor/elevate", { method: "POST" });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload.detail || payload.message || `HTTP ${response.status}`);
+    }
+    setHostStatus(payload.message || "Approve the Windows prompt, then refresh.", "ok");
+  } catch (error) {
+    setHostStatus(`Restart elevated failed: ${error.message}`, "error");
+  } finally {
+    commandBusy = false;
+    updateControlsDisabled();
+  }
 });
 
 els.restartSentinelBtn?.addEventListener("click", async () => {

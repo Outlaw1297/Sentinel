@@ -24,7 +24,7 @@
 
   <title>Sentinel</title>
 
-  <link rel="stylesheet" href="/static/styles.css?v=73">
+  <link rel="stylesheet" href="/static/styles.css?v=79">
 
 </head>
 
@@ -60,7 +60,7 @@
           <div class="header-brand-text">
             <h1>
               <span class="title-brand">Sentinel</span>
-              <span class="app-version" id="app-version">v0.2.8</span>
+              <span class="app-version" id="app-version">v0.2.9</span>
             </h1>
             <p class="brand-tagline" aria-label="Observe. Analyze. Control.">
               <span class="tag-observe"><span class="tagline-icon" data-sentinel-icon="real-time" data-icon-size="14" aria-hidden="true"></span>Observe</span><span class="tag-sep"> · </span><span class="tag-analyze"><span class="tagline-icon" data-sentinel-icon="analyze" data-icon-size="14" aria-hidden="true"></span>Analyze</span><span class="tag-sep"> · </span><span class="tag-control"><span class="tagline-icon" data-sentinel-icon="focus" data-icon-size="14" aria-hidden="true"></span>Control</span>
@@ -82,6 +82,7 @@
               <path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22m7-6V11a7 7 0 0 0-6-6.92V4a2 2 0 1 0-4 0v.08A7 7 0 0 0 3 11v5l-2 2v1h18v-1l-2-2Z"/>
             </svg>
           </button>
+          <a class="btn btn-ghost hidden" id="stats-link" href="/stats">Run statistics</a>
           <button class="btn btn-ghost" id="refresh-btn" type="button">Refresh</button>
         </div>
       </div>
@@ -134,6 +135,8 @@
         <button class="btn btn-host danger" type="button" data-host-action="stop" title="Close GnBots.exe only. The monitor and watcher keep running.">Close GnBots</button>
 
         <button class="btn btn-host" type="button" id="restart-sentinel-btn" title="Restart the Sentinel monitor stack from your phone or PC">Restart Sentinel</button>
+
+        <button class="btn btn-host hidden" type="button" id="elevate-sentinel-btn" title="Restart Sentinel as Administrator so locked LDPlayer settings can be changed">Restart elevated</button>
 
       </div>
 
@@ -273,6 +276,7 @@
             <div class="log-tab-bar" role="tablist" aria-label="Log view">
               <button class="log-tab active" type="button" data-log-tab="issues" role="tab" aria-selected="true">Issues</button>
               <button class="log-tab" type="button" data-log-tab="all" role="tab" aria-selected="false">All recent</button>
+              <button class="log-tab hidden" type="button" data-log-tab="snapshots" role="tab" aria-selected="false">Debug screenshots</button>
             </div>
 
             <select class="sort-select log-account-filter" id="log-account-filter" title="Filter by account" aria-label="Filter logs by account">
@@ -299,6 +303,17 @@
 
         <div class="log-list" id="log-list"></div>
 
+        <div class="snapshot-panel hidden" id="snapshot-panel">
+          <div class="snapshot-toolbar">
+            <select class="sort-select" id="snapshot-category" aria-label="Filter screenshots by task">
+              <option value="">All tasks</option>
+            </select>
+            <button class="btn btn-small btn-ghost" id="snapshot-refresh" type="button">Refresh</button>
+          </div>
+          <div class="snapshot-grid" id="snapshot-grid"></div>
+          <button class="btn btn-small btn-ghost snapshot-more hidden" id="snapshot-more" type="button">Load more</button>
+        </div>
+
       </section>
 
     </main>
@@ -306,6 +321,22 @@
   </div>
 
 
+
+  <dialog class="snapshot-viewer" id="snapshot-viewer" aria-label="Debug screenshot">
+    <div class="snapshot-viewer-head">
+      <strong id="snapshot-viewer-title">Debug screenshot</strong>
+      <div class="snapshot-viewer-actions">
+        <button class="btn btn-small btn-ghost" id="snapshot-prev" type="button" aria-label="Newer screenshot">‹ Newer</button>
+        <button class="btn btn-small btn-ghost" id="snapshot-next" type="button" aria-label="Older screenshot">Older ›</button>
+        <a class="btn btn-small btn-ghost" id="snapshot-open" href="#" target="_blank" rel="noopener">Open image</a>
+        <button class="btn btn-small" id="snapshot-close" type="button">Close</button>
+      </div>
+    </div>
+    <div class="snapshot-viewer-body">
+      <img id="snapshot-viewer-image" alt="Frostguard debug screenshot">
+      <p class="snapshot-viewer-message" id="snapshot-viewer-message"></p>
+    </div>
+  </dialog>
 
   <template id="account-card-template">
 
@@ -334,6 +365,10 @@
 
         <div><dt>Uptime today</dt><dd class="uptime-today"></dd></div>
 
+        <div class="hidden"><dt>Last run</dt><dd class="last-run"></dd></div>
+
+        <div class="hidden"><dt>Next run</dt><dd class="next-run"></dd></div>
+
         <div><dt>Switch name</dt><dd class="switch-name" title="Account-switch OCR name configured in GnBots"></dd></div>
 
         <div><dt>Last runtime</dt><dd class="runtime"></dd></div>
@@ -361,7 +396,8 @@
   <script src="/static/sentinel-icons.js?v=1"></script>
   <script src="/static/restore-shared.js?v=6"></script>
   <script src="/static/notifications.js?v=9"></script>
-  <script src="/static/app.js?v=78"></script>
+  <script src="/static/frostguard-snapshots.js?v=1"></script>
+  <script src="/static/app.js?v=84"></script>
 
 </body>
 

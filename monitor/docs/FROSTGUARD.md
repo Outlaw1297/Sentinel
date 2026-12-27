@@ -31,9 +31,9 @@ In **Monitor settings → Bot provider**:
 |-----|---------|
 | `bot_provider` | `gnbots` (default) \| `frostguard` \| `auto` |
 | `frostguard_workspace` | Optional absolute workspace path; blank → `~/.frostguard/workspaces/{channel}/default` |
-| `frostguard_exe` | Optional launcher for host start/stop (Windows) |
-| `frostguard_process_name` | Process name (default `Frostguard`) |
-| `frostguard_channel` | `stable` \| `nightly` (identity + default path) |
+| `frostguard_exe` | Optional launcher. A path from the other install is ignored |
+| `frostguard_process_name` | Stable is `Frostguard`. Nightly is `Frostguard Nightly`. Nightly Dev is `Frostguard Nightly Dev` |
+| `frostguard_channel` | `stable` \| `nightly` \| `nightly_dev`. Each is its own install under `%LOCALAPPDATA%` |
 | `frostguard_bridge_mode` | `localhost` (default) \| `disabled` |
 
 API helpers:
@@ -73,7 +73,7 @@ Dashboard status, buttons, the elevation tip, and Logs follow the same provider.
 
 **Security:** watcher tokens are read at call time for bridge use and must never be written to Sentinel logs.
 
-Workspace identity matches Frostguard: SHA-256 of `"{channel}\\n{absoluteRoot}"`. Default localhost port is `20000 + (int(identity[:8], 16) % 40000)` when props omit `localPort`.
+Workspace identity matches Frostguard: SHA-256 of `"{channel}\\n{absoluteRoot}"`. The channel is the folder under `workspaces/`, so `nightly_dev` stays `nightly_dev` even when the launch channel is `nightly`. Default localhost port is `20000 + (int(identity[:8], 16) % 40000)` when props omit `localPort`.
 
 ## Localhost bridge
 
@@ -83,6 +83,13 @@ When Frostguard has Telegram integration enabled, it exposes:
 - `POST http://127.0.0.1:{port}/command` with `{"type":"message","chatId":…,"text":"/startbot","workspaceId":…}`
 
 Sentinel uses `chatId` from watcher props so replies land in the operator chat. Prefer **localhost** bridge mode — do not compete with the official watcher on Telegram `getUpdates`.
+
+Nightly Dev serves a control API on that same port. Sentinel uses it for Start, Stop, and whether the bot run is active. Stable and Nightly stay on the Telegram commands above. An older Nightly Dev build that answers 404 for `/api/v1/status` falls back to Telegram.
+
+- Header `X-Frostguard-Workspace` (or `?workspaceId=`) must be the workspace identity
+- `GET /api/v1/status` — `botRunning`, account counts, and per-account queue state
+- `GET /api/v1/accounts` and `GET /api/v1/accounts/{id}/queue`
+- `POST /api/v1/bot/start` and `POST /api/v1/bot/stop`
 
 Host start/stop/restart of `frostguard_exe` is Windows-only (same `CREATE_NO_WINDOW` style as other Sentinel host scripts). On Linux, host actions return `ok: false` with a clear message; observe + SQLite still work.
 
@@ -97,6 +104,13 @@ Host start/stop/restart of `frostguard_exe` is Windows-only (same `CREATE_NO_WIN
 | Provision Add Account | When `bot_provider=frostguard`, inserts a profile row into workspace DB (not GnBots JSON) |
 | `GET /api/frostguard/tasks` | RO task list when a Task table exists |
 | `POST /api/frostguard/command` | Bridge passthrough `{"text":"/reboot"}` |
+| `GET /stats` | Clone of the Nightly Dev run-statistics page |
+| `GET /api/frostguard/run-stats` | Proxy of `/api/v1/history/stats` (`window`, `accountId`) |
+| `GET /api/frostguard/fleet-status` | Proxy of `/api/v1/status`, including the task each profile is running |
+| `GET /api/frostguard/run-history` | Proxy of `/api/v1/history` (`limit`, `accountId`) |
+| `GET /api/frostguard/snapshots` | Debug screenshots in `logs/snapshot`, newest first (`profileId`, `category`, `q`, `offset`, `limit`) |
+| `GET /api/frostguard/snapshots/image` | One screenshot (`path`, `thumb`) |
+| `GET /api/frostguard/snapshots/detail` | Screenshot metadata and the log line that recorded it |
 
 Session exec endpoints return **501** in Frostguard mode (no GnBots JS exec), except a small reboot allowlist mapped to `/reboot` via the bridge.
 
