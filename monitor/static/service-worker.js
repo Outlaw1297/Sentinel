@@ -1,7 +1,8 @@
-const SHELL_CACHE = "sentinel-shell-v29";
+const SHELL_CACHE = "sentinel-shell-v30";
 const NETWORK_FIRST_STATIC = new Set([
   "/static/settings.js",
   "/static/app.js",
+  "/static/frostguard-snapshots.js",
   "/static/restore-shared.js",
   "/stats",
   "/static/frostguard-stats/dashboard.css",
@@ -15,7 +16,7 @@ const SHELL_ASSETS = [
   "/favicon.png?v=7",
   "/static/styles.css?v=79",
   "/static/app.js?v=84",
-  "/static/frostguard-snapshots.js?v=1",
+  "/static/frostguard-snapshots.js?v=2",
   "/static/settings.js?v=78",
   "/static/restore-shared.js?v=6",
   "/static/notifications.js?v=9",
@@ -86,7 +87,7 @@ self.addEventListener("fetch", (event) => {
 });
 
 function notificationOptions(payload = {}) {
-  return {
+  const options = {
     body: payload.body || "",
     tag: payload.tag || "sentinel",
     // Large color icon for expanded/popup notifications.
@@ -95,9 +96,17 @@ function notificationOptions(payload = {}) {
     badge: payload.badge || NOTIFICATION_BADGE,
     data: {
       url: payload.url || "/",
+      snapshot: payload.snapshot || "",
     },
     renotify: true,
   };
+  if (payload.image) {
+    options.image = new URL(payload.image, self.location.origin).href;
+  }
+  if (payload.snapshot) {
+    options.actions = [{ action: "view-snapshot", title: "View screenshot" }];
+  }
+  return options;
 }
 
 self.addEventListener("push", (event) => {
@@ -129,21 +138,43 @@ self.addEventListener("message", (event) => {
   );
 });
 
+function showSnapshotIn(client, path) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const finish = (shown) => {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(shown);
+    };
+    const timer = setTimeout(() => finish(false), 800);
+    channel.port1.onmessage = () => finish(true);
+    client.postMessage({ type: "open-snapshot", path }, [channel.port2]);
+  });
+}
+
+async function openNotificationTarget(data) {
+  const target = new URL(data.url || "/", self.location.origin).href;
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const windows = clients.filter((client) => "focus" in client);
+  const client = windows.find((item) => new URL(item.url).pathname === "/") || windows[0];
+  if (client) {
+    const focused = await client.focus().catch(() => client);
+    if (data.snapshot && new URL(focused.url).pathname === "/" && (await showSnapshotIn(focused, data.snapshot))) {
+      return focused;
+    }
+    try {
+      return await focused.navigate(target);
+    } catch (_error) {
+      /* Uncontrolled windows cannot be navigated; open a new one. */
+    }
+  }
+  if (self.clients.openWindow) {
+    return self.clients.openWindow(target);
+  }
+  return undefined;
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const target = event.notification.data?.url || "/";
-  event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
-      for (const client of clients) {
-        if ("focus" in client) {
-          client.navigate(target);
-          return client.focus();
-        }
-      }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(target);
-      }
-      return undefined;
-    }),
-  );
+  event.waitUntil(openNotificationTarget(event.notification.data || {}));
 });

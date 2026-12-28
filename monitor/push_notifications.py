@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from cryptography.hazmat.primitives import serialization
@@ -179,6 +180,7 @@ def send_push_notification(
     *,
     tag: str = "gnbots",
     url: str = "/",
+    snapshot: str = "",
 ) -> dict[str, Any]:
     keys = ensure_vapid_keys()
     if not keys:
@@ -193,7 +195,13 @@ def send_push_notification(
     if not vapid:
         return {"ok": False, "sent": 0, "error": "vapid-unavailable"}
 
-    payload = json.dumps({"title": title, "body": body, "tag": tag, "url": url})
+    message = {"title": title, "body": body, "tag": tag, "url": url}
+    if snapshot:
+        quoted = quote(snapshot, safe="")
+        message["snapshot"] = snapshot
+        message["image"] = f"/api/frostguard/snapshots/image?path={quoted}&preview=true"
+        message["url"] = f"/?snapshot={quoted}"
+    payload = json.dumps(message)
     sent = 0
     stale: list[str] = []
     errors: list[str] = []
@@ -306,6 +314,7 @@ def _read_account_alerts(config: dict[str, Any]) -> dict[str, dict[str, str]]:
                 "account": str(row.get("account") or alert_name),
                 "message": row.get("message") or "",
                 "source": "frostguard",
+                "snapshot": row.get("snapshot") or "",
             }
         return alerts
 
@@ -401,6 +410,7 @@ def build_monitor_snapshot(config: dict[str, Any]) -> dict[str, Any]:
         "latestErrorMessage": (latest_error or {}).get("message") or "",
         "latestWarnMessage": (latest_warn or {}).get("message") or "",
         "latestErrorSource": (latest_error or {}).get("source") or "",
+        "latestErrorSnapshot": (latest_error or {}).get("snapshot") or "",
     }
 
 
@@ -567,6 +577,7 @@ def diff_monitor_events(previous: dict[str, Any], current: dict[str, Any]) -> li
                 "body": message[:180],
                 "cooldownKey": cur_error,
                 "cooldownSeconds": 900,
+                "snapshot": str(current.get("latestErrorSnapshot") or ""),
             }
         )
 
@@ -599,6 +610,7 @@ def diff_monitor_events(previous: dict[str, Any], current: dict[str, Any]) -> li
                     "body": message[:180],
                     "cooldownKey": key,
                     "cooldownSeconds": push_warning_cooldown_seconds(),
+                    "snapshot": str(alert.get("snapshot") or ""),
                 }
             )
 
@@ -939,6 +951,21 @@ def notify_monitor_event(
     return result
 
 
+def _available_snapshot(config: dict[str, Any], snapshot: str) -> str:
+    if not snapshot:
+        return ""
+    try:
+        from frostguard_activity import PREVIEW_WIDTH, resolve_snapshot, snapshot_thumbnail
+        from frostguard_workspace import resolve_workspace
+
+        path = resolve_snapshot(resolve_workspace(config), snapshot)
+        # Warm the preview so the phone can fetch it as soon as the push lands.
+        snapshot_thumbnail(path, PREVIEW_WIDTH)
+        return snapshot
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def check_and_notify(config: dict[str, Any] | None = None) -> list[dict[str, str]]:
     cfg = config or load_monitor_config()
     if not push_enabled(cfg):
@@ -960,6 +987,7 @@ def check_and_notify(config: dict[str, Any] | None = None) -> list[dict[str, str
                 event["title"],
                 event["body"],
                 tag=event["type"],
+                snapshot=_available_snapshot(cfg, str(event.get("snapshot") or "")),
             )
 
     _EVENT_STATE["snapshot"] = current

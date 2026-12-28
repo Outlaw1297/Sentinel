@@ -20,11 +20,18 @@ _OWNER_RE = re.compile(r"^(?P<name>.+)-(?P<id>\d+)$")
 _ACCOUNT_LOG_RE = re.compile(r"^account_.+_(?P<id>\d+)\.log$", re.IGNORECASE)
 _SNAPSHOT_REF_RE = re.compile(r"logs[/\\]snapshot[/\\][^\s;,\"')]+?\.(?:png|jpe?g|webp)", re.IGNORECASE)
 
+_SNAPSHOT_TOKEN_RE = re.compile(
+    rf"\s*(?:snapshot=)?{_SNAPSHOT_REF_RE.pattern}|\s*snapshot=not-applicable",
+    re.IGNORECASE,
+)
+
+PREVIEW_WIDTH = 480
+
 _INDEX_TTL = 20.0
 _index_lock = threading.Lock()
 _index_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _thumb_lock = threading.Lock()
-_thumb_cache: OrderedDict[tuple[str, float], bytes] = OrderedDict()
+_thumb_cache: OrderedDict[tuple[str, float, int], bytes] = OrderedDict()
 _log_count_cache: dict[str, tuple[str, int, int, int]] = {}
 
 
@@ -219,6 +226,20 @@ def _count_account_log(path: Path, today: str) -> tuple[int, int]:
 # --------------------------------------------------------------------------- snapshots
 
 
+def snapshot_ref(text: str) -> str:
+    """Path under logs/snapshot referenced by a log line, or empty."""
+    match = _SNAPSHOT_REF_RE.search(str(text or ""))
+    if not match:
+        return ""
+    return match.group(0).replace("\\", "/")[len("logs/snapshot/") :]
+
+
+def strip_snapshot_ref(text: str) -> str:
+    cleaned = _SNAPSHOT_TOKEN_RE.sub(" ", str(text or ""))
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return re.sub(r"[;,]\s*(?=[.;,]|$)", "", cleaned).strip(" ;,")
+
+
 def snapshot_root(workspace: Path) -> Path:
     return Path(workspace) / "logs" / "snapshot"
 
@@ -357,7 +378,7 @@ def snapshot_media_type(path: Path) -> str:
 
 def snapshot_thumbnail(path: Path, width: int = 240) -> bytes | None:
     try:
-        key = (str(path), path.stat().st_mtime)
+        key = (str(path), path.stat().st_mtime, width)
     except OSError:
         return None
     with _thumb_lock:
@@ -424,9 +445,7 @@ def snapshot_detail(workspace: Path, relative: str) -> dict[str, Any]:
             continue
         parsed = parse_frostguard_log_line(line)
         if parsed:
-            message = _SNAPSHOT_REF_RE.sub("", str(parsed.get("message") or ""))
-            message = re.sub(r"\s*snapshot=\s*", " ", message)
-            message = re.sub(r"[;,]\s*(?=[.;,]|$)", "", message).strip(" ;,")
+            message = strip_snapshot_ref(str(parsed.get("message") or ""))
             detail["log"] = {"time": parsed.get("time"), "level": parsed.get("level"), "message": message}
             break
     return {"ok": True, **detail}

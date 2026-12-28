@@ -2,6 +2,7 @@
 
 ## 0.2.10 — 2026-12-27
 
+- Frostguard error and warning notifications show the matching debug screenshot, and tapping one opens that screenshot in Sentinel.
 - The setup wizard and installer scripts load again in Windows PowerShell.
 - The dashboard restart button starts the restart script from the install folder.
 - Release builds leave out development probe scripts.

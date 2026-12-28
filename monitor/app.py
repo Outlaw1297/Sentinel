@@ -3197,8 +3197,12 @@ async def frostguard_snapshots(
 
 
 @app.get("/api/frostguard/snapshots/image")
-async def frostguard_snapshot_image(path: str = Query(...), thumb: bool = Query(False)) -> Response:
-    from frostguard_activity import resolve_snapshot, snapshot_media_type, snapshot_thumbnail
+async def frostguard_snapshot_image(
+    path: str = Query(...),
+    thumb: bool = Query(False),
+    preview: bool = Query(False),
+) -> Response:
+    from frostguard_activity import PREVIEW_WIDTH, resolve_snapshot, snapshot_media_type, snapshot_thumbnail
     from frostguard_workspace import resolve_workspace
 
     try:
@@ -3206,8 +3210,8 @@ async def frostguard_snapshot_image(path: str = Query(...), thumb: bool = Query(
     except (FileNotFoundError, OSError, ValueError) as exc:
         raise HTTPException(status_code=404, detail="Screenshot not found") from exc
     headers = {"Cache-Control": "private, max-age=3600"}
-    if thumb:
-        data = await asyncio.to_thread(snapshot_thumbnail, image)
+    if thumb or preview:
+        data = await asyncio.to_thread(snapshot_thumbnail, image, 240 if thumb else PREVIEW_WIDTH)
         if data:
             return Response(content=data, media_type="image/jpeg", headers=headers)
     return FileResponse(image, media_type=snapshot_media_type(image), headers=headers)

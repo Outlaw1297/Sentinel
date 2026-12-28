@@ -254,4 +254,20 @@
   });
 
   window.FrostguardSnapshots = { imageUrl, setVisible, update, open };
+
+  navigator.serviceWorker?.addEventListener("message", (event) => {
+    if (event.data?.type !== "open-snapshot" || !event.data.path) return;
+    event.ports[0]?.postMessage({ ok: true });
+    open(event.data.path);
+  });
+  navigator.serviceWorker?.startMessages?.();
+
+  const params = new URLSearchParams(window.location.search);
+  const linked = params.get("snapshot");
+  if (linked) {
+    params.delete("snapshot");
+    const rest = params.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
+    open(linked);
+  }
 })();

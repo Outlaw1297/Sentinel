@@ -123,3 +123,82 @@ def test_same_frostguard_alert_does_not_repeat():
         },
     }
     assert diff_monitor_events(current, current) == []
+
+def test_frostguard_alert_carries_its_screenshot(tmp_path: Path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    shot = "warnings/maina-21/20261118T071607.123Z-warning.png"
+    (logs / "account_MainA_21.log").write_text(
+        f"{CHIEF_ERROR}; snapshot=logs/snapshot/{shot}.\n"
+        f"{CHIEF_WARN}; snapshot=not-applicable\n",
+        encoding="utf-8",
+    )
+    rows = collect_frostguard_push_rows(
+        {"frostguard_channel": "stable", "frostguard_workspace": str(tmp_path)},
+        max_files=4,
+        max_lines=40,
+    )
+    error = next(row for row in rows if row["level"] == "ERROR")
+    warning = next(row for row in rows if row["level"] == "WARN")
+    assert error["snapshot"] == shot
+    assert error["message"] == "Chief Order Enact button not detected."
+    assert "snapshot" not in warning
+    assert "snapshot=" not in warning["message"]
+
+
+def test_push_includes_screenshot_and_viewer_link(monkeypatch):
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    import push_notifications as push
+
+    events = diff_monitor_events(
+        {"latestErrorKey": "", "accountAlerts": {}},
+        {
+            "latestErrorKey": "MainA|ERROR|chieforder:error",
+            "latestErrorMessage": "Enact button not detected",
+            "latestErrorSource": "frostguard",
+            "latestErrorSnapshot": "errors/maina-21/a.png",
+            "accountAlerts": {
+                "MainA": {
+                    "key": "MainA|WARN|research:warning",
+                    "name": "MainA",
+                    "level": "WARN",
+                    "message": "Research tree did not open",
+                    "source": "frostguard",
+                    "snapshot": "warnings/maina-21/b.png",
+                }
+            },
+        },
+    )
+    assert {event["snapshot"] for event in events} == {"errors/maina-21/a.png", "warnings/maina-21/b.png"}
+
+    sent = []
+    monkeypatch.setattr(push, "ensure_vapid_keys", lambda: {"contact": "mailto:test@example.com"})
+    monkeypatch.setattr(push, "_load_vapid", lambda keys: object())
+    monkeypatch.setattr(push, "list_subscriptions", lambda: [{"endpoint": "https://push.example/1"}])
+    monkeypatch.setattr("pywebpush.webpush", lambda **kwargs: sent.append(json.loads(kwargs["data"])))
+
+    push.send_push_notification("Frostguard error", "body", snapshot="errors/maina-21/a.png")
+    push.send_push_notification("Bot started", "body")
+
+    with_shot, plain = sent
+    assert with_shot["snapshot"] == "errors/maina-21/a.png"
+    image = urlsplit(with_shot["image"])
+    assert image.path == "/api/frostguard/snapshots/image"
+    assert parse_qs(image.query) == {"path": ["errors/maina-21/a.png"], "preview": ["true"]}
+    assert parse_qs(urlsplit(with_shot["url"]).query) == {"snapshot": ["errors/maina-21/a.png"]}
+    assert "image" not in plain and plain["url"] == "/"
+
+
+def test_missing_screenshot_is_not_attached(tmp_path: Path):
+    from PIL import Image
+
+    from push_notifications import _available_snapshot
+
+    config = {"frostguard_channel": "stable", "frostguard_workspace": str(tmp_path)}
+    folder = tmp_path / "logs" / "snapshot" / "warnings" / "maina-21"
+    folder.mkdir(parents=True)
+    Image.new("RGB", (720, 1280)).save(folder / "a.png")
+    assert _available_snapshot(config, "warnings/maina-21/a.png") == "warnings/maina-21/a.png"
+    assert _available_snapshot(config, "warnings/maina-21/gone.png") == ""

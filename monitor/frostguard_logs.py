@@ -210,7 +210,14 @@ def frostguard_push_category(level: str, message: str) -> str | None:
     return f"{slug}:{kind}"
 
 
-def frostguard_push_row(parsed: dict[str, Any], *, fallback_name: str = "") -> dict[str, str] | None:
+def frostguard_push_row(
+    parsed: dict[str, Any],
+    *,
+    fallback_name: str = "",
+    raw_line: str = "",
+) -> dict[str, str] | None:
+    from frostguard_activity import snapshot_ref, strip_snapshot_ref
+
     level = str(parsed.get("level") or "").upper()
     if level == "FATAL":
         level = "ERROR"
@@ -222,15 +229,20 @@ def frostguard_push_row(parsed: dict[str, Any], *, fallback_name: str = "") -> d
         message,
         fallback=fallback_name or str(parsed.get("name") or parsed.get("account") or ""),
     )
-    return {
+    text = frostguard_alert_text(message)
+    row = {
         "time": str(parsed.get("time") or ""),
         "level": level,
         "account": name,
         "name": name,
-        "message": frostguard_alert_text(message),
+        "message": (strip_snapshot_ref(text) or text) if "snapshot" in text.lower() else text,
         "source": "frostguard",
         "category": category,
     }
+    snapshot = snapshot_ref(raw_line) or snapshot_ref(message)
+    if snapshot:
+        row["snapshot"] = snapshot
+    return row
 
 
 def _tail_lines(path: Path, *, max_lines: int) -> list[str]:
@@ -266,7 +278,7 @@ def collect_frostguard_push_rows(
         parsed = parse_frostguard_runtime_line(line, log_file=runtime.name)
         if not parsed:
             continue
-        row = frostguard_push_row(parsed)
+        row = frostguard_push_row(parsed, raw_line=line)
         if row:
             rows.append(row)
     for path in recent_log_paths(workspace, limit=max_files):
@@ -275,7 +287,7 @@ def collect_frostguard_push_rows(
             parsed = parse_frostguard_log_line(line, default_account=fallback)
             if not parsed:
                 continue
-            row = frostguard_push_row(parsed, fallback_name=fallback)
+            row = frostguard_push_row(parsed, fallback_name=fallback, raw_line=line)
             if row:
                 rows.append(row)
     rows.sort(key=lambda row: str(row.get("time") or ""))
