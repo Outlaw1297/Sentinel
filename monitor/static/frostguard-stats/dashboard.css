@@ -155,8 +155,14 @@ button:focus-visible, select:focus-visible, th button:focus-visible {
     margin-bottom: 1rem;
 }
 
+.run-range {
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
 .segmented {
     display: inline-flex;
+    max-width: 100%;
     border: 1px solid var(--panel-border);
     border-radius: var(--radius-sm);
     overflow: hidden;
@@ -477,6 +483,13 @@ button:focus-visible, select:focus-visible, th button:focus-visible {
 @media (max-width: 900px) {
     .figures {
         grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 480px) {
+    .segmented button {
+        padding: 0.45rem 0.5rem;
+        white-space: nowrap;
     }
 }
 

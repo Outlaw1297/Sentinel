@@ -11,7 +11,7 @@ const CATEGORIES = [
     { key: 'FAILED', field: 'failed', label: 'Failed', glyph: '✕' },
 ];
 const CATEGORY_BY_KEY = Object.fromEntries(CATEGORIES.map(c => [c.key, c]));
-const WINDOWS = ['24h', '3d', '7d'];
+const WINDOWS = ['run', '24h', '3d', '7d'];
 const REFRESH_MS = 60_000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -25,6 +25,7 @@ const state = {
     recent: null,
     timer: null,
     sorts: {},
+    loadId: 0,
 };
 
 function el(tag, options = {}, children = []) {
@@ -135,18 +136,23 @@ function writeLocation() {
 }
 
 async function load() {
+    const loadId = ++state.loadId;
+    const currentRun = state.window === 'run';
     try {
         const account = state.accountId ? `&accountId=${encodeURIComponent(state.accountId)}` : '';
         const [stats, status, recent] = await Promise.all([
             api(`/api/frostguard/run-stats?window=${state.window}${account}`),
             api('/api/frostguard/fleet-status'),
-            api(`/api/frostguard/run-history?limit=50${account}`),
+            api(`/api/frostguard/run-history?limit=50${currentRun ? '&window=run' : ''}${account}`),
         ]);
+        if (loadId !== state.loadId) return;
         Object.assign(state, { stats, status, recent });
         hideError();
         render();
         document.getElementById('updated').textContent = `Updated ${formatClock(new Date())}`;
     } catch (failure) {
+        if (loadId !== state.loadId) return;
+        document.getElementById('run-range').hidden = true;
         showError(`Could not load statistics from Frostguard (${failure.message}). Is the app still running?`);
     }
 }
@@ -186,6 +192,29 @@ function renderStatus() {
             : 'Automation stopped'));
     document.getElementById('subtitle').textContent =
         `Frostguard · bot PC local time · history kept ${state.stats.retentionDays} days`;
+    renderRunRange();
+}
+
+function renderRunRange() {
+    const label = document.getElementById('run-range');
+    const run = state.stats.run;
+    label.hidden = !run;
+    if (!run) {
+        label.textContent = '';
+        return;
+    }
+    const start = parseLocal(run.startedAt);
+    const end = parseLocal(run.endedAt || state.stats.to);
+    const length = formatDuration((end - start) / 1000);
+    if (run.source === 'uptime') {
+        label.textContent = `Since Frostguard opened at ${formatWhen(run.startedAt)} · ${length}`;
+    } else if (run.active) {
+        label.textContent = `Started ${formatWhen(run.startedAt)} · running for ${length}`;
+    } else {
+        const ended = sameDay(start, end) ? formatClock(end) : `${WEEKDAYS[end.getDay()]} ${formatClock(end)}`;
+        label.textContent = `Latest run ${formatWhen(run.startedAt)} – ${ended} · ${length}`;
+    }
+    label.title = run.appStartedAt ? `Frostguard opened ${formatWhen(run.appStartedAt)}` : '';
 }
 
 function renderAccountOptions() {
@@ -231,7 +260,7 @@ function renderLegend() {
 function bucketLabel(start, short) {
     const date = parseLocal(start);
     if (state.stats.bucketMinutes >= 1440) return `${WEEKDAYS[date.getDay()]} ${date.getDate()}`;
-    if (state.stats.bucketMinutes >= 360) {
+    if (state.stats.bucketMinutes >= 360 || (state.stats.run && state.stats.bucketMinutes >= 120)) {
         return short && date.getHours() !== 0 ? formatClock(date) : `${WEEKDAYS[date.getDay()]} ${formatClock(date)}`;
     }
     return formatClock(date);
@@ -555,6 +584,11 @@ function bindControls() {
         load();
     });
     document.getElementById('refresh').addEventListener('click', load);
+    document.getElementById('export').addEventListener('click', () => window.FrostguardExport?.open({
+        window: state.window,
+        accountId: state.accountId,
+        accounts: state.status && state.status.accounts,
+    }));
 
     const toggle = document.getElementById('timeline-table-toggle');
     toggle.addEventListener('click', () => {

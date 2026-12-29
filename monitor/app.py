@@ -22,7 +22,7 @@ from typing import Any
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -3137,6 +3137,42 @@ def _stats_query(window: str | None, account_id: str | None) -> str:
     return query
 
 
+def _frostguard_range_args(window: str | None, account_id: str | None) -> tuple[str, str]:
+    from frostguard_runs import WINDOWS
+
+    chosen = str(window or "24h").strip()
+    if chosen not in WINDOWS:
+        raise HTTPException(status_code=400, detail="window must be run, 24h, 3d or 7d")
+    account = str(account_id or "").strip()
+    if account and not account.isdigit():
+        raise HTTPException(status_code=400, detail="accountId must be a number")
+    if detect_bot_provider(config) != "frostguard":
+        raise HTTPException(status_code=409, detail="This is available while Frostguard is the active program.")
+    return chosen, account
+
+
+async def _frostguard_local(action: Any) -> Any:
+    """Run a workspace read, turning missing data into readable API errors."""
+    import sqlite3
+
+    from frostguard_bridge import automation_running
+    from frostguard_workspace import resolve_workspace
+
+    def work() -> Any:
+        return action(resolve_workspace(config), automation_running)
+
+    try:
+        return await asyncio.to_thread(work)
+    except LookupError as exc:
+        if isinstance(exc, (KeyError, IndexError)):
+            raise
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Frostguard workspace data was not found.") from exc
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(status_code=503, detail="Could not read the Frostguard workspace.") from exc
+
+
 @app.get("/stats")
 async def frostguard_stats_page() -> HTMLResponse:
     html = (STATIC_DIR / "frostguard-stats" / "index.html").read_text(encoding="utf-8")
@@ -3148,6 +3184,13 @@ async def frostguard_run_stats(
     window: str = Query("24h"),
     accountId: str | None = Query(None),
 ) -> dict[str, Any]:
+    if str(window or "").strip() == "run":
+        from frostguard_runs import current_run_stats
+
+        _, account = _frostguard_range_args(window, accountId)
+        return await _frostguard_local(
+            lambda workspace, running: current_run_stats(config, workspace, account, running=running(config))
+        )
     query = _stats_query(window, accountId)
     return await asyncio.to_thread(_frostguard_api_payload, f"/api/v1/history/stats?{query}", timeout=20.0)
 
@@ -3161,8 +3204,18 @@ async def frostguard_fleet_status() -> dict[str, Any]:
 async def frostguard_run_history(
     limit: int = Query(50),
     accountId: str | None = Query(None),
+    window: str | None = Query(None),
 ) -> dict[str, Any]:
     capped = max(1, min(int(limit or 50), 200))
+    if str(window or "").strip() == "run":
+        from frostguard_runs import current_run_history
+
+        _, account = _frostguard_range_args(window, accountId)
+        return await _frostguard_local(
+            lambda workspace, running: current_run_history(
+                config, workspace, account, limit=capped, running=running(config)
+            )
+        )
     query = f"limit={capped}"
     account = str(accountId or "").strip()
     if account:
@@ -3170,6 +3223,88 @@ async def frostguard_run_history(
             raise HTTPException(status_code=400, detail="accountId must be a number")
         query += f"&accountId={account}"
     return await asyncio.to_thread(_frostguard_api_payload, f"/api/v1/history?{query}", timeout=12.0)
+
+
+async def _frostguard_export_range(window: str, account_id: str | None) -> tuple[Any, ...]:
+    from frostguard_runs import window_range
+
+    chosen, account = _frostguard_range_args(window, account_id)
+
+    def resolve(workspace: Path, running: Any) -> tuple[Any, ...]:
+        active = running(config) if chosen == "run" else None
+        start, end, run = window_range(config, workspace, chosen, running=active)
+        return workspace, chosen, account, start, end, run
+
+    return await _frostguard_local(resolve)
+
+
+@app.get("/api/frostguard/export/preview")
+async def frostguard_export_preview(
+    window: str = Query("24h"),
+    accountId: str | None = Query(None),
+) -> dict[str, Any]:
+    from frostguard_export import preview_export
+    from frostguard_runs import run_info
+
+    workspace, chosen, account, start, end, run = await _frostguard_export_range(window, accountId)
+    try:
+        payload = dict(await asyncio.to_thread(preview_export, workspace, start, end, account))
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail="Could not read the Frostguard logs.") from exc
+    payload["window"] = chosen
+    payload["run"] = run_info(run) if run else None
+    return payload
+
+
+@app.get("/api/frostguard/export")
+async def frostguard_export(
+    window: str = Query("24h"),
+    accountId: str | None = Query(None),
+    logs: bool = Query(True),
+    screenshots: str = Query("issues"),
+) -> StreamingResponse:
+    import threading
+
+    from frostguard_export import stream_export
+
+    if screenshots not in {"none", "issues", "all"}:
+        raise HTTPException(status_code=400, detail="screenshots must be none, issues or all")
+    if not logs and screenshots == "none":
+        raise HTTPException(status_code=400, detail="Choose logs, screenshots or both to export.")
+    workspace, chosen, account, start, end, _ = await _frostguard_export_range(window, accountId)
+    cancelled = threading.Event()
+    chunks = stream_export(
+        workspace,
+        start,
+        end,
+        account,
+        include_logs=logs,
+        screenshots=screenshots,
+        window=chosen,
+        cancelled=cancelled,
+    )
+
+    async def body() -> Any:
+        try:
+            while True:
+                chunk = await asyncio.to_thread(next, chunks, None)
+                if chunk is None:
+                    return
+                yield chunk
+        finally:
+            cancelled.set()
+
+    who = f"-account{account}" if account else ""
+    filename = f"frostguard-{chosen}{who}-{end:%Y%m%d-%H%M}.zip"
+    return StreamingResponse(
+        body(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.get("/api/frostguard/snapshots")

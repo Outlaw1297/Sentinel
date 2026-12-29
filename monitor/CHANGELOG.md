@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.11 — 2026-12-29
+
+- An Export button on the Logs panel and the Run statistics page downloads Frostguard logs and debug screenshots as a zip.
+- Run statistics has a Current run range that starts when Frostguard automation started.
+
 ## 0.2.10 — 2026-12-27
 
 - Frostguard error and warning notifications show the matching debug screenshot, and tapping one opens that screenshot in Sentinel.

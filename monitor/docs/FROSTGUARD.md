@@ -105,9 +105,11 @@ Host start/stop/restart of `frostguard_exe` is Windows-only (same `CREATE_NO_WIN
 | `GET /api/frostguard/tasks` | RO task list when a Task table exists |
 | `POST /api/frostguard/command` | Bridge passthrough `{"text":"/reboot"}` |
 | `GET /stats` | Clone of the Nightly Dev run-statistics page |
-| `GET /api/frostguard/run-stats` | Proxy of `/api/v1/history/stats` (`window`, `accountId`) |
+| `GET /api/frostguard/run-stats` | Proxy of `/api/v1/history/stats` (`window`, `accountId`). `window=run` is computed from `task_run_history` since the latest `TaskDispatcher - Launching all queues` log line, falling back to the Frostguard process start |
 | `GET /api/frostguard/fleet-status` | Proxy of `/api/v1/status`, including the task each profile is running |
-| `GET /api/frostguard/run-history` | Proxy of `/api/v1/history` (`limit`, `accountId`) |
+| `GET /api/frostguard/run-history` | Proxy of `/api/v1/history` (`limit`, `accountId`, optional `window=run`) |
+| `GET /api/frostguard/export/preview` | Log and screenshot counts and sizes for an export (`window`, `accountId`) |
+| `GET /api/frostguard/export` | Streamed zip of logs, task history and screenshots (`window`, `accountId`, `logs`, `screenshots=none\|issues\|all`) |
 | `GET /api/frostguard/snapshots` | Debug screenshots in `logs/snapshot`, newest first (`profileId`, `category`, `q`, `offset`, `limit`) |
 | `GET /api/frostguard/snapshots/image` | One screenshot (`path`, `thumb`) |
 | `GET /api/frostguard/snapshots/detail` | Screenshot metadata and the log line that recorded it |

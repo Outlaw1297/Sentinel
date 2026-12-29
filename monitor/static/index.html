@@ -24,7 +24,7 @@
 
   <title>Sentinel</title>
 
-  <link rel="stylesheet" href="/static/styles.css?v=79">
+  <link rel="stylesheet" href="/static/styles.css?v=80">
 
 </head>
 
@@ -60,7 +60,7 @@
           <div class="header-brand-text">
             <h1>
               <span class="title-brand">Sentinel</span>
-              <span class="app-version" id="app-version">v0.2.10</span>
+              <span class="app-version" id="app-version">v0.2.11</span>
             </h1>
             <p class="brand-tagline" aria-label="Observe. Analyze. Control.">
               <span class="tag-observe"><span class="tagline-icon" data-sentinel-icon="real-time" data-icon-size="14" aria-hidden="true"></span>Observe</span><span class="tag-sep"> · </span><span class="tag-analyze"><span class="tagline-icon" data-sentinel-icon="analyze" data-icon-size="14" aria-hidden="true"></span>Analyze</span><span class="tag-sep"> · </span><span class="tag-control"><span class="tagline-icon" data-sentinel-icon="focus" data-icon-size="14" aria-hidden="true"></span>Control</span>
@@ -291,6 +291,8 @@
 
             <input class="search" id="log-search" type="search" placeholder="Search logs…" autocomplete="off" aria-label="Search logs">
 
+            <button class="btn btn-small btn-ghost hidden" id="export-logs-btn" type="button" title="Download logs and screenshots">Export</button>
+
             <button class="btn btn-small btn-ghost btn-clear-errors" id="clear-errors-btn" type="button" title="Reset error and warning counters">Clear errors</button>
 
           </div>
@@ -397,7 +399,8 @@
   <script src="/static/restore-shared.js?v=6"></script>
   <script src="/static/notifications.js?v=9"></script>
   <script src="/static/frostguard-snapshots.js?v=2"></script>
-  <script src="/static/app.js?v=84"></script>
+  <script src="/static/frostguard-export.js?v=1"></script>
+  <script src="/static/app.js?v=85"></script>
 
 </body>
 

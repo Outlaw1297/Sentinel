@@ -15,6 +15,7 @@ let accountSortMode = localStorage.getItem("gnbotsAccountSort") || "running-firs
 let logTabMode = localStorage.getItem("gnbotsLogTab") || "issues";
 let logLevelFilter = localStorage.getItem("gnbotsLogLevelFilter") || "problems";
 let logAccountFilter = localStorage.getItem("gnbotsLogAccountFilter") || "";
+let exportAccounts = [];
 
 const DEFAULT_COMMAND_CATALOG = {
   global: [
@@ -61,6 +62,7 @@ const els = {
   logLevelFilter: document.getElementById("log-level-filter"),
   logAccountFilter: document.getElementById("log-account-filter"),
   clearErrorsBtn: document.getElementById("clear-errors-btn"),
+  exportLogsBtn: document.getElementById("export-logs-btn"),
   accountTemplate: document.getElementById("account-card-template"),
   shutdownCountdown: document.getElementById("shutdown-countdown"),
   screenshotsGrid: document.getElementById("screenshots-grid"),
@@ -1017,6 +1019,8 @@ function renderLogs(payload) {
   syncLogAccountFilterOptions(payload.accounts || []);
   const snapshotsAvailable = payload.botProvider === "frostguard" && Boolean(window.FrostguardSnapshots);
   document.querySelector('[data-log-tab="snapshots"]')?.classList.toggle("hidden", !snapshotsAvailable);
+  exportAccounts = payload.accounts || [];
+  els.exportLogsBtn?.classList.toggle("hidden", !(payload.botProvider === "frostguard" && window.FrostguardExport));
   if (logTabMode === "snapshots" && !snapshotsAvailable) logTabMode = "issues";
   const showSnapshots = logTabMode === "snapshots";
   els.logList.classList.toggle("hidden", showSnapshots);
@@ -1902,6 +1906,14 @@ document.querySelectorAll("[data-log-tab]").forEach((button) => {
     localStorage.setItem("gnbotsLogTab", logTabMode);
     syncLogPanelControls();
     if (lastPayload) renderLogs(lastPayload);
+  });
+});
+
+els.exportLogsBtn?.addEventListener("click", () => {
+  const account = exportAccounts.find((row) => String(row.name || "").trim() === logAccountFilter);
+  window.FrostguardExport?.open({
+    accountId: account ? String(account.id) : "",
+    accounts: exportAccounts,
   });
 });
 

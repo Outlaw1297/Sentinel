@@ -9,9 +9,10 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Orbitron:wght@500;600;700&display=swap" rel="stylesheet">
     <link rel="icon" href="/favicon.ico" sizes="any">
-    <link rel="stylesheet" href="/static/styles.css?v=79">
-    <link rel="stylesheet" href="/static/frostguard-stats/dashboard.css?v=2">
-    <script src="/static/frostguard-stats/dashboard.js?v=1" defer></script>
+    <link rel="stylesheet" href="/static/styles.css?v=80">
+    <link rel="stylesheet" href="/static/frostguard-stats/dashboard.css?v=3">
+    <script src="/static/frostguard-export.js?v=1" defer></script>
+    <script src="/static/frostguard-stats/dashboard.js?v=2" defer></script>
 </head>
 <body>
 <main class="viz-root">
@@ -24,6 +25,7 @@
         <div class="header-status">
             <span class="status-pill" id="bot-status" aria-live="polite">Connecting…</span>
             <span class="updated" id="updated"></span>
+            <button type="button" class="ghost-button" id="export" title="Download logs and screenshots">Export</button>
             <button type="button" class="ghost-button" id="refresh">Refresh</button>
         </div>
     </header>
@@ -32,6 +34,7 @@
 
     <nav class="filters" aria-label="Filters">
         <div class="segmented" role="radiogroup" aria-label="Time range" id="window-filter">
+            <button type="button" role="radio" data-window="run" title="Since Frostguard automation started">Current run</button>
             <button type="button" role="radio" data-window="24h">24 hours</button>
             <button type="button" role="radio" data-window="3d">3 days</button>
             <button type="button" role="radio" data-window="7d">7 days</button>
@@ -42,6 +45,7 @@
                 <option value="">All accounts</option>
             </select>
         </label>
+        <span class="run-range" id="run-range" aria-live="polite" hidden></span>
     </nav>
 
     <section class="figures" aria-label="Summary">
