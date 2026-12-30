@@ -269,6 +269,16 @@ let settingsFrostguardChannel = "stable";
 let activeSettingsGroups = SETTINGS_GROUPS;
 let accountActionsWritable = true;
 let currentAccountActions = [];
+let currentFrostguardAccount = null;
+let frostguardSelectedPage = "";
+let frostguardBulkAccounts = [];
+let frostguardBulkPages = [];
+let frostguardBulkTags = [];
+let frostguardBulkSelected = new Set();
+let frostguardBulkTagsSelected = new Set();
+let frostguardInnerTabs = {};
+let frostguardBulkSetup = "";
+let frostguardBulkAction = null;
 let currentAccountAdvanced = null;
 let currentSwitchNameHistory = [];
 let switchNameRows = [];
@@ -2981,7 +2991,7 @@ function updateSettingsSubtitle(tabId = activeSettingsTab) {
       : "Bulk edit switch account names for every profile account at once";
   } else if (tabId === "bulk") {
     els.settingsSubtitle.textContent = frostguard
-      ? "Change one Frostguard task setting across selected accounts"
+      ? "Edit one Frostguard setup panel and apply it to the selected profiles"
       : "Change one action setting across selected profile accounts";
   } else if (tabId === "provision") {
     els.settingsSubtitle.textContent = frostguard
@@ -3112,7 +3122,7 @@ function applyProgramChrome(program = settingsProgram) {
   );
   setBanner(
     "account-settings-banner-text",
-    `Edit each ${appName} account's task settings. The account name, player id, alliance, and state are on the Account Names tab. Stop ${appName} before saving.`,
+    `Edit each ${appName} account with the same pages and profile settings Frostguard shows. Stop ${appName} before saving.`,
   );
   setBanner(
     "account-names-banner-text",
@@ -3164,7 +3174,7 @@ function syncActiveProgramCopy(program = accountProgram) {
     }
     if (frostguard) {
       bulkBanner.textContent =
-        "Change one Frostguard task setting across many accounts at once. Stop Frostguard before saving. Values are written to the workspace database.";
+        `Choose profiles, including by tag, then edit a setup panel exactly as you would for one account. Stop ${programName()} before saving.`;
     } else {
       bulkBanner.innerHTML = bulkBanner.dataset.gnbotsHtml;
     }
@@ -3229,14 +3239,16 @@ function renderActionLastUsed(schedule = {}) {
 }
 
 function showAccountDetailPanels(show) {
-  const display = show ? "" : "hidden";
+  const frostguard = accountProgram === "frostguard";
   for (const node of [
     els.accountTemplatesPanel,
     els.accountAdvancedPanel,
     els.accountActionsPanel,
   ]) {
-    if (node) node.classList.toggle("hidden", !show);
+    if (node) node.classList.toggle("hidden", !show || frostguard);
   }
+  const editor = document.getElementById("fg-account-editor");
+  if (editor) editor.classList.toggle("hidden", !show || !frostguard);
 }
 
 function renderAccountAdvancedPanel(advanced = null) {
@@ -4854,7 +4866,25 @@ async function loadBulkActionFieldRows() {
   }
 }
 
+async function ensureFrostguardProgram() {
+  if (settingsProgram === "frostguard" || accountProgram === "frostguard") return;
+  try {
+    const response = await fetch("/api/profile/accounts", { cache: "no-store" });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return;
+    if (body.channel) rememberFrostguardChannel({ frostguard_channel: body.channel });
+    applyProgramChrome(body.program || "gnbots");
+  } catch (_error) {
+    /* Bulk load reports its own failure if the program stays unknown. */
+  }
+}
+
 async function loadBulkActionsTab() {
+  await ensureFrostguardProgram();
+  if (settingsProgram === "frostguard" || accountProgram === "frostguard") {
+    await loadFrostguardBulkEditor();
+    return;
+  }
   bulkSelectedScriptSuffix = els.bulkActionSelect?.value || bulkSelectedScriptSuffix || "";
   bulkSelectedFieldKey = els.bulkFieldSelect?.value || bulkSelectedFieldKey || "";
   await loadBulkActionCatalog();
@@ -5434,6 +5464,12 @@ async function saveAccountAction(actionId) {
 }
 
 function renderAccountActions(actions = []) {
+  if (accountProgram === "frostguard" && currentFrostguardAccount) {
+    currentAccountActions = Array.isArray(actions) ? actions : currentFrostguardAccount.actions || [];
+    currentFrostguardAccount.actions = currentAccountActions;
+    renderFrostguardAccountEditor(currentFrostguardAccount);
+    return;
+  }
   if (!els.accountActionsList) return;
   currentAccountActions = Array.isArray(actions) ? actions : [];
   if (!currentAccountActions.length) {
@@ -5517,6 +5553,8 @@ async function loadProfileAccounts() {
       throw new Error(body.detail || "Could not load profile accounts.");
     }
     applyProgramChrome(body.program || "gnbots");
+    if (body.channel) rememberFrostguardChannel({ frostguard_channel: body.channel });
+    applyProgramChrome(body.program || "gnbots");
     profileAccounts = Array.isArray(body.accounts) ? body.accounts : [];
     accountActionsWritable = body.writable !== false;
     profileEditLocked = body.writable === false;
@@ -5576,9 +5614,18 @@ async function loadAccountActions(accountId, profileName = "") {
       ? account.switchNameHistory
       : [];
     renderAccountAdvancedPanel(currentAccountAdvanced);
-    renderAccountActions(account.actions || []);
+    if (accountProgram === "frostguard") {
+      if (account.channel) rememberFrostguardChannel({ frostguard_channel: account.channel });
+      applyProgramChrome(accountProgram);
+      currentFrostguardAccount = account;
+      renderFrostguardAccountEditor(account);
+    } else {
+      renderAccountActions(account.actions || []);
+    }
     updateAccountSettingsMeta(profileName || body.profile || "");
-    const count = (account.actions || []).length;
+    const count = accountProgram === "frostguard"
+      ? (account.pages || account.actions || []).length
+      : (account.actions || []).length;
     const activeCount = (account.actions || []).filter((item) => item.isActive).length;
     const scheduledCount = (account.actions || []).filter(
       (item) => Number(item.schedule?.rulesCount || item.schedule?.rules?.length || 0) > 0,
@@ -5590,7 +5637,7 @@ async function loadAccountActions(accountId, profileName = "") {
     const modeLabel = accountActionsLocked() ? "read-only" : "editable";
     const statusText =
       accountProgram === "frostguard"
-        ? `${account.name || "Account"}: ${activeCount} of ${count} Frostguard task groups on (${modeLabel}).`
+        ? `${account.name || "Account"} · ${frostguardChannelLabel(account.channel)} · ${count} pages (${modeLabel}).`
         : `${account.name || "Account"}: ${activeCount} of ${count} actions enabled (${modeLabel})${scheduleNote}.`;
     setAccountPageStatus(statusText, accountActionsLocked() ? "warn" : "ok");
   } catch (error) {
@@ -7511,6 +7558,528 @@ async function pollUpdateRestart(summary, applyBtn) {
   if (applyBtn) applyBtn.disabled = false;
 }
 
+function frostguardChannelLabel(channel = settingsFrostguardChannel) {
+  if (channel === "nightly_dev") return "Frostguard Nightly Dev";
+  if (channel === "nightly") return "Frostguard Nightly";
+  return "Frostguard";
+}
+
+function frostguardOptionLabel(field, value) {
+  const labels = field?.optionLabels || {};
+  return labels[value] || value;
+}
+
+function renderFrostguardField(action, field, disabled, prefix) {
+  const fieldId = `${prefix}-${action.id}-${field.key}`.replaceAll(".", "-");
+  const label = escapeHtml(field.label || field.key);
+  const key = escapeHtml(field.key);
+  const actionId = escapeHtml(String(action.id));
+  const beside = field.beside ? ` data-fg-beside="${escapeHtml(field.beside)}"` : "";
+  if (field.type === "boolean") {
+    return `
+      <label class="fg-field fg-field-boolean" for="${fieldId}"${beside}>
+        <input id="${fieldId}" type="checkbox" data-fg-field="${key}" data-fg-action="${actionId}" data-field-type="boolean" ${field.value ? "checked" : ""} ${disabled ? "disabled" : ""}>
+        <span>${label}</span>
+      </label>
+    `;
+  }
+  if (field.type === "select") {
+    const current = field.value == null ? "" : String(field.value);
+    const options = (field.options || []).map((option) => {
+      const value = String(option);
+      return `<option value="${escapeHtml(value)}"${value === current ? " selected" : ""}>${escapeHtml(frostguardOptionLabel(field, value))}</option>`;
+    }).join("");
+    const compact = Boolean(field.beside);
+    return `
+      <label class="fg-field${compact ? " fg-field-compact" : ""}" for="${fieldId}"${beside}>
+        ${compact ? "" : `<span>${label}</span>`}
+        <select id="${fieldId}" class="setting-select" data-fg-field="${key}" data-fg-action="${actionId}" data-field-type="select" ${disabled ? "disabled" : ""}>${options}</select>
+      </label>
+    `;
+  }
+  const inputType = field.type === "number" ? "number" : "text";
+  const value = field.value == null ? "" : String(field.value);
+  return `
+    <label class="fg-field" for="${fieldId}"${beside}>
+      <span>${label}</span>
+      <input id="${fieldId}" class="setting-input" type="${inputType}" data-fg-field="${key}" data-fg-action="${actionId}" data-field-type="${escapeHtml(field.type || "text")}" value="${escapeHtml(value)}" ${disabled ? "disabled" : ""}>
+    </label>
+  `;
+}
+
+function syncFrostguardCompanions(root, locked = false) {
+  if (!root) return;
+  root.querySelectorAll("[data-fg-beside]").forEach((node) => {
+    const parentKey = node.getAttribute("data-fg-beside");
+    const parent = parentKey
+      ? root.querySelector(`[data-fg-field="${CSS.escape(parentKey)}"]`)
+      : null;
+    const on = !parent || parent.type !== "checkbox" || parent.checked;
+    node.classList.toggle("hidden", !on);
+    node.querySelectorAll("input, select").forEach((input) => {
+      input.disabled = locked || !on;
+    });
+  });
+}
+
+function frostguardCompanions(fields) {
+  const companions = new Map();
+  fields.forEach((field) => {
+    if (!field.beside) return;
+    const list = companions.get(field.beside) || [];
+    list.push(field);
+    companions.set(field.beside, list);
+  });
+  return companions;
+}
+
+function renderFrostguardOption(action, field, companions, disabled, prefix) {
+  const extra = (companions.get(field.key) || []).map((item) => renderFrostguardField(action, item, disabled, prefix)).join("");
+  return `<div class="fg-option-row">${renderFrostguardField(action, field, disabled, prefix)}${extra}</div>`;
+}
+
+function renderFrostguardCardHeader(action, card, disabled, prefix, fieldsByKey) {
+  const tone = escapeHtml(card.tone || "plain");
+  let toggle = "";
+  if (card.headerToggle === "page" && action.hasToggle) {
+    toggle = `<input type="checkbox" data-fg-active="${escapeHtml(String(action.id))}" ${action.isActive ? "checked" : ""} ${disabled ? "disabled" : ""}>`;
+  } else if (card.headerToggle && card.headerToggle !== "page") {
+    const field = fieldsByKey.get(card.headerToggle);
+    if (field) {
+      const fieldId = `${prefix}-${action.id}-${field.key}`.replaceAll(".", "-");
+      toggle = `<input id="${fieldId}" type="checkbox" data-fg-field="${escapeHtml(field.key)}" data-fg-action="${escapeHtml(String(action.id))}" data-field-type="boolean" ${field.value ? "checked" : ""} ${disabled ? "disabled" : ""}>`;
+    }
+  }
+  return `<div class="fg-card-header fg-tone-${tone}">${toggle}<span>${escapeHtml(card.title || action.title || "")}</span></div>`;
+}
+
+function renderFrostguardCardBody(action, card, fields, companions, disabled, prefix, headerKeys, showPageToggle = false) {
+  const sections = Array.isArray(card.sections) ? card.sections : [""];
+  const parentKeys = new Set(fields.map((field) => field.key));
+  const visible = fields.filter((field) => {
+    if (headerKeys.has(field.key)) return false;
+    if (field.beside && parentKeys.has(field.beside) && !headerKeys.has(field.beside)) return false;
+    return sections.includes(field.section || "");
+  });
+  const headerCompanions = card.headerToggle && card.headerToggle !== "page"
+    ? (companions.get(card.headerToggle) || [])
+    : [];
+  const rowsFor = (list) => list.map((field) => renderFrostguardOption(action, field, companions, disabled, prefix)).join("");
+  let body = "";
+  if (card.layout === "tabs") {
+    const tabKey = `${prefix}:${action.id}`;
+    const active = frostguardInnerTabs[tabKey] && sections.includes(frostguardInnerTabs[tabKey]) ? frostguardInnerTabs[tabKey] : sections[0];
+    frostguardInnerTabs[tabKey] = active;
+    body = `<div class="fg-inner-tabs">${sections.map((section) => `<button type="button" data-fg-inner-tab="${escapeHtml(section)}" data-fg-inner-page="${escapeHtml(tabKey)}" class="${section === active ? "active" : ""}">${escapeHtml(section)}</button>`).join("")}</div>`;
+    body += sections.map((section) => {
+      const rows = visible.filter((field) => (field.section || "") === section);
+      return `<div class="fg-inner-panel${section === active ? "" : " hidden"}" data-fg-inner-panel="${escapeHtml(section)}" data-fg-inner-page="${escapeHtml(tabKey)}">${rowsFor(rows)}</div>`;
+    }).join("");
+  } else if (card.layout === "bear-timers") {
+    const lead = visible.filter((field) => !String(field.key).includes("SCHEDULE") && !String(field.key).includes("PROTECTION"));
+    const trap = (n) => visible.filter((field) => String(field.key).includes(n === 1 ? "BEAR_TRAP_SCHEDULE" : "TIMER_2") || String(field.key).includes(`TIMER_${n}_PROTECTION`));
+    body = `${rowsFor(lead)}<div class="fg-card-pair"><section class="fg-subsection"><h4>Bear Trap 1</h4><p class="fg-card-desc">Event start (UTC, repeats every 48 hours)</p>${rowsFor(trap(1))}</section><section class="fg-subsection"><h4>Bear Trap 2</h4><p class="fg-card-desc">Event start (UTC, repeats every 48 hours)</p>${rowsFor(trap(2))}</section></div>`;
+  } else if (card.layout === "pair-fields") {
+    const extras = headerCompanions.filter((field) => !visible.includes(field));
+    body = `<div class="fg-field-pair">${rowsFor(visible)}${rowsFor(extras)}</div>`;
+  } else if (card.layout === "gather" || card.layout === "subsections") {
+    const untitled = visible.filter((field) => !(field.section || ""));
+    body = rowsFor(untitled);
+    const named = sections.filter((section) => section);
+    body += `<div class="${card.layout === "gather" ? "fg-card-pair" : "fg-subsection-stack"}">${named.map((section) => `<section class="fg-subsection"><h4>${escapeHtml(section)}</h4>${rowsFor(visible.filter((field) => (field.section || "") === section))}</section>`).join("")}</div>`;
+  } else {
+    body = rowsFor(visible) + rowsFor(headerCompanions.filter((field) => !visible.includes(field)));
+  }
+  if (showPageToggle) {
+    body = `<label class="fg-field fg-field-boolean"><input type="checkbox" data-fg-active="${escapeHtml(String(action.id))}" ${action.isActive ? "checked" : ""} ${disabled ? "disabled" : ""}> <span>${escapeHtml(action.headerTitle || action.title)}</span></label>${body}`;
+  }
+  const desc = card.description ? `<p class="fg-card-desc">${escapeHtml(card.description)}</p>` : "";
+  return `${desc}${body}`;
+}
+
+function renderFrostguardPage(action, { disabled = false, prefix = "fg", saveLabel = "Save" } = {}) {
+  if (!action) return `<p class="settings-loading">This page has no saved settings yet.</p>`;
+  const fields = Array.isArray(action.fields) ? action.fields : [];
+  const companions = frostguardCompanions(fields);
+  const fieldsByKey = new Map(fields.map((field) => [field.key, field]));
+  const cards = (Array.isArray(action.cards) && action.cards.length
+    ? action.cards
+    : [{ title: action.headerTitle || action.title, tone: action.hasToggle ? "green" : "yellow", sections: [...new Set(fields.map((field) => field.section || ""))], description: action.description || "", headerToggle: action.hasToggle ? "page" : "", layout: "", pair: "" }]
+  ).filter((card) => !card.headerToggle || card.headerToggle === "page" || fieldsByKey.has(card.headerToggle));
+  const headerKeys = new Set(cards.map((card) => card.headerToggle).filter((key) => key && key !== "page"));
+  const pageToggleInBody = Boolean(action.hasToggle) && !cards.some((card) => card.headerToggle === "page");
+  const rendered = [];
+  for (let index = 0; index < cards.length; index += 1) {
+    const card = cards[index];
+    const next = cards[index + 1];
+    const cardHtml = (item, itemIndex) => `<section class="fg-card">${renderFrostguardCardHeader(action, item, disabled, prefix, fieldsByKey)}<div class="fg-card-body">${renderFrostguardCardBody(action, item, fields, companions, disabled, prefix, headerKeys, pageToggleInBody && itemIndex === 0)}</div></section>`;
+    if (card.pair && next && next.pair === card.pair) {
+      rendered.push(`<div class="fg-card-pair">${cardHtml(card, index)}${cardHtml(next, index + 1)}</div>`);
+      index += 1;
+    } else {
+      rendered.push(cardHtml(card, index));
+    }
+  }
+  const save = prefix === "fg"
+    ? `<div class="fg-page-footer"><button class="btn btn-small" type="button" data-fg-save="${escapeHtml(String(action.id))}" ${disabled ? "disabled" : ""}>${escapeHtml(saveLabel)}</button></div>`
+    : "";
+  return `<div class="fg-page-body">${rendered.join("")}</div>${save}`;
+}
+
+function collectFrostguardPage(root, actionId) {
+  const fields = {};
+  root.querySelectorAll(`[data-fg-action="${CSS.escape(String(actionId))}"][data-fg-field]`).forEach((input) => {
+    const key = input.getAttribute("data-fg-field");
+    if (!key) return;
+    const type = input.getAttribute("data-field-type") || "text";
+    if (type === "boolean") fields[key] = input.checked;
+    else if (type === "number") {
+      const text = input.value.trim();
+      fields[key] = text && Number.isFinite(Number(text)) ? Number(text) : text;
+    } else fields[key] = input.value;
+  });
+  const toggle = root.querySelector(`[data-fg-active="${CSS.escape(String(actionId))}"]`);
+  return { isActive: toggle ? toggle.checked : undefined, fields };
+}
+
+function renderFrostguardAccountEditor(account = currentFrostguardAccount) {
+  const sidebar = document.getElementById("fg-account-sidebar");
+  const page = document.getElementById("fg-account-page");
+  const title = document.getElementById("fg-account-editor-title");
+  const desc = document.getElementById("fg-account-editor-desc");
+  if (!sidebar || !page || !account) return;
+  const channel = account.channel || settingsFrostguardChannel;
+  if (title) title.textContent = `${account.name || "Account"} · ${frostguardChannelLabel(channel)}`;
+  if (desc) desc.textContent = "Choose a page from the Frostguard menu, then edit it the same way as in the app.";
+  const pages = Array.isArray(account.pages) && account.pages.length
+    ? account.pages
+    : (account.actions || []).map((action) => ({ id: action.id, title: action.title }));
+  if (!frostguardSelectedPage || !pages.some((item) => item.id === frostguardSelectedPage)) {
+    frostguardSelectedPage = pages[0]?.id || "";
+  }
+  sidebar.innerHTML = pages.map((item) => `
+    <button type="button" data-fg-page="${escapeHtml(item.id)}" class="${item.id === frostguardSelectedPage ? "active" : ""}">${escapeHtml(item.title || item.id)}</button>
+  `).join("");
+  const action = (account.actions || []).find((item) => item.id === frostguardSelectedPage);
+  page.innerHTML = renderFrostguardPage(action, {
+    disabled: accountActionsLocked(),
+    prefix: "fg",
+    saveLabel: "Save",
+  });
+  syncFrostguardCompanions(page, accountActionsLocked());
+}
+
+async function saveFrostguardAccountPage(actionId) {
+  const page = document.getElementById("fg-account-page");
+  if (!page || !selectedAccountId || accountActionsLocked()) return;
+  const payload = collectFrostguardPage(page, actionId);
+  setAccountPageStatus("Saving page…", "pending");
+  try {
+    const response = await fetch(
+      `/api/profile/accounts/${encodeURIComponent(selectedAccountId)}/actions/${encodeURIComponent(actionId)}`,
+      { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
+    );
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || "Could not save this page.");
+    await loadAccountActions(selectedAccountId);
+    setAccountPageStatus(body.message || "Frostguard task settings saved.", "ok");
+  } catch (error) {
+    setAccountPageStatus(error.message || "Failed to save page.", "error");
+  }
+}
+
+function renderFrostguardProfileForm(profile, tags, disabled) {
+  const form = document.getElementById("fg-profile-form");
+  if (!form || !profile) return;
+  const selected = new Set((profile.tags || []).map((tag) => tag.name || tag));
+  const tagHtml = (tags || []).map((tag) => `
+    <label class="fg-tag-chip"><input type="checkbox" data-fg-tag="${escapeHtml(tag.name)}" ${selected.has(tag.name) ? "checked" : ""} ${disabled ? "disabled" : ""}> ${escapeHtml(tag.name)}</label>
+  `).join("");
+  const hours = profile.activeHoursAvailable ? `
+    <hr>
+    <strong>Active hours (PC local time)</strong>
+    <label class="fg-profile-row"><span>Mon-Fri</span><input class="setting-input" id="fg-profile-weekday" value="${escapeHtml(profile.activeHoursWeekday || "")}" placeholder="All day, or 08:00-23:00" ${disabled ? "disabled" : ""}></label>
+    <label class="fg-profile-row"><span>Sat-Sun</span><input class="setting-input" id="fg-profile-weekend" value="${escapeHtml(profile.activeHoursWeekend || "")}" placeholder="All day, or 10:00-02:00" ${disabled ? "disabled" : ""}></label>
+    <p class="fg-profile-help">Tasks due outside these hours wait until they open. A running task finishes. A window ending at or before its start runs past midnight.</p>
+  ` : "";
+  form.innerHTML = `
+    <label class="fg-profile-row"><span>Name</span><input class="setting-input" id="fg-profile-name" value="${escapeHtml(profile.name || "")}" ${disabled ? "disabled" : ""}></label>
+    <label class="fg-profile-row"><span>Emulator</span><input class="setting-input" id="fg-profile-emulator" value="${escapeHtml(profile.emulator ?? "")}" ${disabled ? "disabled" : ""}></label>
+    <label class="fg-profile-row"><span>Reconnect (min)</span><input class="setting-input" id="fg-profile-reconnect" type="number" min="0" value="${escapeHtml(String(profile.reconnectMinutes ?? 0))}" ${disabled ? "disabled" : ""}></label>
+    <label class="fg-profile-row"><span>Priority</span><span class="fg-priority"><input id="fg-profile-priority" type="range" min="0" max="100" value="${escapeHtml(String(profile.priority ?? 50))}" ${disabled ? "disabled" : ""}><span class="fg-priority-ticks"><span>0</span><span>25</span><span>50</span><span>75</span><span>100</span></span></span><span class="fg-priority-value" id="fg-profile-priority-value">${escapeHtml(String(profile.priority ?? 50))}</span></label>
+    <label class="fg-field fg-field-boolean"><input id="fg-profile-enabled" type="checkbox" ${profile.enabled !== false ? "checked" : ""} ${disabled ? "disabled" : ""}> Enabled</label>
+    ${hours}
+    <hr>
+    <label class="fg-profile-row"><span>ID</span><input class="setting-input" id="fg-profile-id" value="${escapeHtml(profile.playerId || "")}" ${disabled ? "disabled" : ""}></label>
+    <label class="fg-profile-row"><span>Character</span><input class="setting-input" id="fg-profile-character" value="${escapeHtml(profile.characterName || "")}" ${disabled ? "disabled" : ""}></label>
+    <label class="fg-profile-row"><span>Alliance</span><input class="setting-input" id="fg-profile-alliance" value="${escapeHtml(profile.alliance || "")}" maxlength="3" ${disabled ? "disabled" : ""}></label>
+    <label class="fg-profile-row"><span>Server</span><input class="setting-input" id="fg-profile-server" value="${escapeHtml(profile.state || "")}" ${disabled ? "disabled" : ""}></label>
+    <div class="fg-profile-row"><span>Tags</span><div class="fg-tag-picks">${tagHtml || "<span class='fg-profile-help'>No tags yet.</span>"}</div></div>
+    <label class="fg-profile-row"><span>New tag</span><span class="fg-new-tag"><input class="setting-input" id="fg-profile-new-tag" placeholder="New tag name" ${disabled ? "disabled" : ""}><button class="btn btn-small" id="fg-profile-add-tag" type="button" ${disabled ? "disabled" : ""}>Add tag</button></span></label>
+  `;
+  const slider = document.getElementById("fg-profile-priority");
+  slider?.addEventListener("input", () => {
+    const value = document.getElementById("fg-profile-priority-value");
+    if (value) value.textContent = slider.value;
+  });
+  document.getElementById("fg-profile-add-tag")?.addEventListener("click", () => {
+    void saveFrostguardProfile();
+  });
+}
+
+function openFrostguardProfile() {
+  const modal = document.getElementById("fg-profile-modal");
+  if (!modal || !currentFrostguardAccount?.profile) return;
+  renderFrostguardProfileForm(currentFrostguardAccount.profile, currentFrostguardAccount.tags || [], accountActionsLocked());
+  modal.classList.remove("hidden");
+}
+
+function closeFrostguardProfile() {
+  document.getElementById("fg-profile-modal")?.classList.add("hidden");
+}
+
+async function saveFrostguardProfile() {
+  if (!selectedAccountId || accountActionsLocked()) return;
+  const tags = [...document.querySelectorAll("[data-fg-tag]:checked")].map((input) => input.getAttribute("data-fg-tag"));
+  const payload = {
+    name: document.getElementById("fg-profile-name")?.value || "",
+    emulator: document.getElementById("fg-profile-emulator")?.value || "",
+    reconnectMinutes: document.getElementById("fg-profile-reconnect")?.value || "0",
+    priority: document.getElementById("fg-profile-priority")?.value || "50",
+    enabled: Boolean(document.getElementById("fg-profile-enabled")?.checked),
+    playerId: document.getElementById("fg-profile-id")?.value || "",
+    characterName: document.getElementById("fg-profile-character")?.value || "",
+    alliance: document.getElementById("fg-profile-alliance")?.value || "",
+    state: document.getElementById("fg-profile-server")?.value || "",
+    tags,
+    newTag: document.getElementById("fg-profile-new-tag")?.value || "",
+  };
+  if (document.getElementById("fg-profile-weekday")) {
+    payload.activeHoursWeekday = document.getElementById("fg-profile-weekday").value;
+    payload.activeHoursWeekend = document.getElementById("fg-profile-weekend")?.value || "";
+  }
+  try {
+    const response = await fetch(`/api/profile/accounts/${encodeURIComponent(selectedAccountId)}/profile`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || "Could not save profile.");
+    if (currentFrostguardAccount) currentFrostguardAccount.profile = body.account;
+    closeFrostguardProfile();
+    setAccountPageStatus(body.message || "Frostguard profile settings saved.", "ok");
+    await loadProfileAccounts();
+  } catch (error) {
+    setAccountPageStatus(error.message || "Failed to save profile.", "error");
+  }
+}
+
+function frostguardAccountTagNames(account) {
+  return (account?.tags || []).map((tag) => String(tag.name || tag || "").trim()).filter(Boolean);
+}
+
+function frostguardBulkVisibleAccounts() {
+  return frostguardBulkAccounts;
+}
+
+function applyFrostguardTagSelection() {
+  const chosen = [...frostguardBulkTagsSelected];
+  if (!chosen.length) return;
+  frostguardBulkAccounts.forEach((account) => {
+    const names = frostguardAccountTagNames(account);
+    const id = String(account.id);
+    if (names.some((name) => chosen.includes(name))) frostguardBulkSelected.add(id);
+    else if (names.length) frostguardBulkSelected.delete(id);
+  });
+}
+
+function refreshFrostguardBulkStatus() {
+  if (bulkActionsSessionLocked()) {
+    setBulkPageStatus("Bulk edit is read-only while Frostguard automation is running.", "warn");
+    return;
+  }
+  const count = frostguardBulkSelected.size;
+  setBulkPageStatus(
+    `${frostguardChannelLabel()} · ${count} profile${count === 1 ? "" : "s"} selected`,
+    "ok",
+  );
+}
+
+function renderFrostguardBulkProfiles() {
+  const list = document.getElementById("fg-bulk-profile-list");
+  const tags = document.getElementById("fg-bulk-tags");
+  if (!list || !tags) return;
+  tags.innerHTML = `<span>Tags:</span>${frostguardBulkTags.map((tag) => `
+    <label class="fg-tag-chip"><input type="checkbox" data-fg-bulk-tag="${escapeHtml(tag.name)}" ${frostguardBulkTagsSelected.has(tag.name) ? "checked" : ""}> ${escapeHtml(tag.name)}</label>
+  `).join("")}`;
+  tags.classList.toggle("hidden", !frostguardBulkTags.length);
+  list.innerHTML = frostguardBulkAccounts.map((account) => {
+    const id = String(account.id);
+    return `<label class="fg-profile-choice"><input type="checkbox" data-fg-bulk-account="${escapeHtml(id)}" ${frostguardBulkSelected.has(id) ? "checked" : ""}> <span>${escapeHtml(account.name || id)}</span></label>`;
+  }).join("") || `<p class="settings-loading">No profiles in this workspace.</p>`;
+}
+
+async function loadFrostguardBulkSetup() {
+  const page = document.getElementById("fg-bulk-page");
+  const seed = [...frostguardBulkSelected][0] || frostguardBulkAccounts[0]?.id;
+  if (!page || !seed || !frostguardBulkSetup) {
+    if (page) page.innerHTML = `<p class="settings-loading">Choose profiles and a setup panel.</p>`;
+    return;
+  }
+  page.innerHTML = `<p class="settings-loading">Loading setup…</p>`;
+  try {
+    const response = await fetch(`/api/profile/accounts/${encodeURIComponent(seed)}/setup/${encodeURIComponent(frostguardBulkSetup)}`, { cache: "no-store" });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || "Could not load this setup panel.");
+    frostguardBulkAction = body.action;
+    bulkFieldsWritable = body.writable !== false;
+    page.innerHTML = renderFrostguardPage(frostguardBulkAction, { disabled: bulkActionsSessionLocked(), prefix: "fg-bulk" });
+    syncFrostguardCompanions(page, bulkActionsSessionLocked());
+  } catch (error) {
+    page.innerHTML = `<p class="settings-loading error">${escapeHtml(error.message || "Failed to load setup.")}</p>`;
+  }
+}
+
+async function loadFrostguardBulkEditor() {
+  const editor = document.getElementById("fg-bulk-editor");
+  const toolbar = document.querySelector("#tab-bulk .bulk-actions-toolbar");
+  const list = document.getElementById("bulk-actions-list");
+  if (toolbar) toolbar.classList.add("hidden");
+  if (list) list.classList.add("hidden");
+  if (editor) editor.classList.remove("hidden");
+  setBulkPageStatus("Loading profiles…", "pending");
+  try {
+    const response = await fetch("/api/profile/action-fields", { cache: "no-store" });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || "Could not load Frostguard profiles.");
+    rememberFrostguardChannel({ frostguard_channel: body.channel || settingsFrostguardChannel });
+    applyProgramChrome(body.program || "frostguard");
+    frostguardBulkAccounts = Array.isArray(body.accounts) ? body.accounts : [];
+    frostguardBulkPages = Array.isArray(body.bulkPages) ? body.bulkPages : [];
+    frostguardBulkTags = Array.isArray(body.tags) ? body.tags : [];
+    bulkFieldsWritable = body.writable !== false;
+    if (!frostguardBulkSelected.size) {
+      frostguardBulkSelected = new Set(frostguardBulkAccounts.map((account) => String(account.id)));
+    }
+    const setup = document.getElementById("fg-bulk-setup");
+    if (!frostguardBulkSetup) frostguardBulkSetup = frostguardBulkPages.find((page) => page.id === "gather")?.id || frostguardBulkPages[0]?.id || "";
+    if (setup) {
+      setup.innerHTML = frostguardBulkPages.map((page) => `<option value="${escapeHtml(page.id)}"${page.id === frostguardBulkSetup ? " selected" : ""}>${escapeHtml(page.title)}</option>`).join("");
+    }
+    renderFrostguardBulkProfiles();
+    await loadFrostguardBulkSetup();
+    refreshFrostguardBulkStatus();
+  } catch (error) {
+    setBulkPageStatus(error.message || "Failed to load bulk edit.", "error");
+  }
+}
+
+async function applyFrostguardBulkSetup() {
+  const page = document.getElementById("fg-bulk-page");
+  if (!page || !frostguardBulkAction || bulkActionsSessionLocked()) return;
+  if (!frostguardBulkSelected.size) {
+    setBulkPageStatus("Choose at least one profile.", "warn");
+    return;
+  }
+  const payload = collectFrostguardPage(page, frostguardBulkAction.id);
+  setBulkPageStatus("Applying setup…", "pending");
+  try {
+    const response = await fetch("/api/profile/task-setup/bulk", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        setup: frostguardBulkAction.id,
+        accountIds: [...frostguardBulkSelected],
+        isActive: payload.isActive,
+        fields: payload.fields,
+      }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || "Could not apply this setup.");
+    setBulkPageStatus(body.message || "Setup applied.", "ok");
+  } catch (error) {
+    setBulkPageStatus(error.message || "Failed to apply setup.", "error");
+  }
+}
+
+document.getElementById("fg-account-sidebar")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-fg-page]");
+  if (!button) return;
+  frostguardSelectedPage = button.getAttribute("data-fg-page") || "";
+  renderFrostguardAccountEditor(currentFrostguardAccount);
+});
+
+document.getElementById("fg-account-page")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-fg-save]");
+  if (!button) return;
+  void saveFrostguardAccountPage(button.getAttribute("data-fg-save"));
+});
+document.getElementById("fg-account-page")?.addEventListener("change", (event) => {
+  if (event.target.matches("[data-fg-field]")) syncFrostguardCompanions(document.getElementById("fg-account-page"), accountActionsLocked());
+});
+document.getElementById("fg-bulk-page")?.addEventListener("change", (event) => {
+  if (event.target.matches("[data-fg-field]")) syncFrostguardCompanions(document.getElementById("fg-bulk-page"), bulkActionsSessionLocked());
+});
+function bindFrostguardInnerTabs(root) {
+  root?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-fg-inner-tab]");
+    if (!button || !root.contains(button)) return;
+    const page = button.getAttribute("data-fg-inner-page") || "";
+    const section = button.getAttribute("data-fg-inner-tab") || "";
+    frostguardInnerTabs[page] = section;
+    root.querySelectorAll("[data-fg-inner-page]").forEach((node) => {
+      if (node.getAttribute("data-fg-inner-page") !== page) return;
+      if (node.matches("[data-fg-inner-tab]")) node.classList.toggle("active", node === button);
+      if (node.matches("[data-fg-inner-panel]")) node.classList.toggle("hidden", node.getAttribute("data-fg-inner-panel") !== section);
+    });
+  });
+}
+bindFrostguardInnerTabs(document.getElementById("fg-account-page"));
+bindFrostguardInnerTabs(document.getElementById("fg-bulk-page"));
+
+document.getElementById("fg-profile-open")?.addEventListener("click", openFrostguardProfile);
+document.getElementById("fg-profile-close")?.addEventListener("click", closeFrostguardProfile);
+document.getElementById("fg-profile-cancel")?.addEventListener("click", closeFrostguardProfile);
+document.getElementById("fg-profile-save")?.addEventListener("click", () => { void saveFrostguardProfile(); });
+
+document.getElementById("fg-bulk-select-all")?.addEventListener("click", () => {
+  frostguardBulkVisibleAccounts().forEach((account) => frostguardBulkSelected.add(String(account.id)));
+  renderFrostguardBulkProfiles();
+  refreshFrostguardBulkStatus();
+});
+document.getElementById("fg-bulk-clear")?.addEventListener("click", () => {
+  frostguardBulkVisibleAccounts().forEach((account) => frostguardBulkSelected.delete(String(account.id)));
+  renderFrostguardBulkProfiles();
+  refreshFrostguardBulkStatus();
+});
+document.getElementById("fg-bulk-tags")?.addEventListener("change", (event) => {
+  const input = event.target.closest("[data-fg-bulk-tag]");
+  if (!input) return;
+  const name = input.getAttribute("data-fg-bulk-tag") || "";
+  if (!name) return;
+  if (input.checked) frostguardBulkTagsSelected.add(name);
+  else frostguardBulkTagsSelected.delete(name);
+  applyFrostguardTagSelection();
+  renderFrostguardBulkProfiles();
+  refreshFrostguardBulkStatus();
+});
+document.getElementById("fg-bulk-profile-list")?.addEventListener("change", (event) => {
+  const input = event.target.closest("[data-fg-bulk-account]");
+  if (!input) return;
+  const id = input.getAttribute("data-fg-bulk-account");
+  if (!id) return;
+  if (input.checked) frostguardBulkSelected.add(id);
+  else frostguardBulkSelected.delete(id);
+  refreshFrostguardBulkStatus();
+});
+document.getElementById("fg-bulk-setup")?.addEventListener("change", (event) => {
+  frostguardBulkSetup = event.target.value || "";
+  void loadFrostguardBulkSetup();
+});
+document.getElementById("fg-bulk-apply")?.addEventListener("click", () => { void applyFrostguardBulkSetup(); });
+document.getElementById("fg-bulk-cancel")?.addEventListener("click", () => { void loadFrostguardBulkSetup(); });
+
 const initialTabHash = window.location.hash.replace("#", "");
 const initialTab = [initialTabParam, initialTabHash].find(
   (value) =>
@@ -7519,7 +8088,8 @@ const initialTab = [initialTabParam, initialTabHash].find(
 );
 if (initialTab) {
   setActiveSettingsTab(initialTab);
-} else {
+}
+if (!initialTab || initialTab === "bulk" || initialTab === "accounts" || initialTab === "names") {
   loadSettings();
 }
 

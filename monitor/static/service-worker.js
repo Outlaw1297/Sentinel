@@ -1,4 +1,4 @@
-const SHELL_CACHE = "sentinel-shell-v31";
+const SHELL_CACHE = "sentinel-shell-v35";
 const NETWORK_FIRST_STATIC = new Set([
   "/static/settings.js",
   "/static/app.js",
@@ -15,11 +15,11 @@ const SHELL_ASSETS = [
   "/",
   "/favicon.ico",
   "/favicon.png?v=7",
-  "/static/styles.css?v=80",
+  "/static/styles.css?v=85",
   "/static/app.js?v=85",
   "/static/frostguard-snapshots.js?v=2",
   "/static/frostguard-export.js?v=1",
-  "/static/settings.js?v=78",
+  "/static/settings.js?v=86",
   "/static/restore-shared.js?v=6",
   "/static/notifications.js?v=9",
   "/static/sentinel-icons.js?v=1",

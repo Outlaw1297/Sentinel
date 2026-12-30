@@ -16,7 +16,7 @@
 
   <title>Sentinel Settings</title>
 
-  <link rel="stylesheet" href="/static/styles.css?v=80">
+  <link rel="stylesheet" href="/static/styles.css?v=85">
 </head>
 <body>
   <div class="layout settings-layout">
@@ -157,6 +157,36 @@
           <p class="settings-loading">Select an account to view actions.</p>
         </div>
       </section>
+
+      <section class="panel fg-editor hidden" id="fg-account-editor">
+        <div class="fg-editor-toolbar">
+          <div>
+            <h2 id="fg-account-editor-title">Account setup</h2>
+            <p class="settings-group-desc" id="fg-account-editor-desc">The same pages Frostguard shows for one account.</p>
+          </div>
+          <button class="btn btn-small" id="fg-profile-open" type="button">Edit Profile</button>
+        </div>
+        <div class="fg-editor-shell">
+          <nav class="fg-sidebar" id="fg-account-sidebar" aria-label="Frostguard account pages"></nav>
+          <div class="fg-page" id="fg-account-page">
+            <p class="settings-loading">Select an account to view its Frostguard pages.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="fg-modal hidden" id="fg-profile-modal" role="dialog" aria-modal="true" aria-labelledby="fg-profile-title">
+      <div class="fg-modal-card">
+        <div class="fg-modal-head">
+          <h2 id="fg-profile-title">Edit Profile</h2>
+          <button class="btn btn-ghost btn-small" id="fg-profile-close" type="button" aria-label="Close">✕</button>
+        </div>
+        <div class="fg-profile-form" id="fg-profile-form"></div>
+        <div class="fg-modal-actions">
+          <button class="btn" id="fg-profile-cancel" type="button">Cancel</button>
+          <button class="btn btn-primary" id="fg-profile-save" type="button">Save</button>
+        </div>
+      </div>
     </div>
 
     <div class="settings-tab-panel hidden" id="tab-names" data-tab-panel="names">
@@ -236,6 +266,33 @@
       <div class="bulk-actions-list" id="bulk-actions-list">
         <p class="settings-loading">Choose an action and setting to edit.</p>
       </div>
+
+      <section class="panel fg-bulk hidden" id="fg-bulk-editor">
+        <div class="fg-bulk-head">
+          <h2>Bulk edit task</h2>
+          <p class="settings-group-desc">Choose profiles, then edit a setup panel exactly as you would for one account.</p>
+        </div>
+        <div class="fg-bulk-profiles">
+          <div class="fg-bulk-profile-bar">
+            <span>Profiles:</span>
+            <button class="btn btn-small" id="fg-bulk-select-all" type="button">Select all</button>
+            <button class="btn btn-small" id="fg-bulk-clear" type="button">Clear</button>
+          </div>
+          <div class="fg-tag-bar" id="fg-bulk-tags"><span>Tags:</span></div>
+          <div class="fg-profile-list" id="fg-bulk-profile-list"></div>
+        </div>
+        <label class="fg-setup-row" for="fg-bulk-setup">
+          <span>Setup:</span>
+          <select class="setting-select" id="fg-bulk-setup"></select>
+        </label>
+        <div class="fg-page fg-bulk-setup" id="fg-bulk-page">
+          <p class="settings-loading">Choose a setup panel.</p>
+        </div>
+        <div class="fg-bulk-actions">
+          <button class="btn" id="fg-bulk-cancel" type="button">Cancel</button>
+          <button class="btn btn-primary" id="fg-bulk-apply" type="button">Apply to selected</button>
+        </div>
+      </section>
     </div>
 
     <div class="settings-tab-panel hidden" id="tab-provision" data-tab-panel="provision">
@@ -521,6 +578,6 @@
   </div>
 
   <script src="/static/restore-shared.js?v=6"></script>
-  <script src="/static/settings.js?v=78"></script>
+  <script src="/static/settings.js?v=86"></script>
 </body>
 </html>

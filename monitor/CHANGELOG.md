@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Frostguard Account Settings follows the selected channel's task menu. Nightly Dev includes City Shield, Heal Troops, Enlistment, and the other Nightly Dev options.
+- Edit Profile can change emulator, reconnect, priority, enabled, active hours, and tags.
+- Bulk Actions uses the Bulk edit task layout, with profile checkboxes, tag checkboxes that select matching profiles, and one setup panel applied to the selected accounts. Nightly Dev also exposes Bear Trap squad building.
+- Account Settings and Bulk Actions use the Frostguard card headers, colors, and page layouts for each task tab.
+
 ## 0.2.11 — 2026-12-29
 
 - An Export button on the Logs panel and the Run statistics page downloads Frostguard logs and debug screenshots as a zip.

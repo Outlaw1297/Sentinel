@@ -168,37 +168,34 @@ def test_account_field_and_bulk_write_only_selected_profiles(tmp_path: Path):
 
     detail = list_account_actions(workspace, "21")
     alliance = next(item for item in detail["actions"] if item["id"] == "alliance")
-    assert alliance["isActive"] is True
-    assert alliance["hasToggle"] is True
+    assert alliance["hasToggle"] is False
     assert all(field["key"] != "ALLIANCE_BOOL" for field in alliance["fields"])
-    chests = next(field for field in alliance["fields"] if field["key"] == "ALLIANCE_CHESTS_INT")
-    assert chests["type"] == "number"
-    assert chests["value"] == 6
+    chests = next(field for field in alliance["fields"] if field["key"] == "ALLIANCE_CHESTS_BOOL")
+    assert chests["type"] == "boolean"
     gather = next(item for item in detail["actions"] if item["id"] == "gather")
-    assert gather["hasToggle"] is False
-    marches = gather["fields"][0]
-    assert marches["type"] == "text"
-    assert marches["value"] == "2,3,4"
+    assert gather["hasToggle"] is True
+    meat = next(field for field in gather["fields"] if field["key"] == "GATHER_MEAT_BOOL")
+    assert meat["type"] == "boolean"
 
     updated = update_account_action(
         workspace,
         "21",
-        "alliance",
+        "gather",
         is_active=False,
-        fields={"ALLIANCE_CHESTS_INT": 9},
+        fields={"GATHER_MEAT_LEVEL_INT": 7},
     )
     update_account_action(
         workspace,
         "21",
-        "gather",
-        fields={"GATHER_MARCHES_INT": "8,9"},
+        "alliance",
+        fields={"ALLIANCE_CHESTS_BOOL": True},
     )
     assert updated["isActive"] is False
-    assert _value(workspace, 21, "ALLIANCE_BOOL") == "false"
-    assert _value(workspace, 21, "ALLIANCE_CHESTS_INT") == "9"
-    assert _value(workspace, 21, "GATHER_MARCHES_INT") == "8,9"
-    assert _value(workspace, 22, "ALLIANCE_BOOL") == "true"
-    assert _value(workspace, 22, "ALLIANCE_CHESTS_INT") == "1"
+    assert _value(workspace, 21, "GATHER_TASK_BOOL") == "false"
+    assert _value(workspace, 21, "GATHER_MEAT_LEVEL_INT") == "7"
+    assert _value(workspace, 21, "ALLIANCE_CHESTS_BOOL") == "true"
+    assert _value(workspace, 22, "GATHER_TASK_BOOL") is None
+    assert _value(workspace, 22, "ALLIANCE_CHESTS_BOOL") is None
     assert _value(workspace, None, "ALLIANCE_BOOL") == "false"
 
     catalog = list_field_catalog(workspace)
@@ -213,7 +210,7 @@ def test_account_field_and_bulk_write_only_selected_profiles(tmp_path: Path):
     )
     assert _value(workspace, 21, "ALLIANCE_CHESTS_INT") == "4"
     assert _value(workspace, 22, "ALLIANCE_CHESTS_INT") == "3"
-    assert _value(workspace, 21, "ALLIANCE_BOOL") == "false"
+    assert _value(workspace, 21, "ALLIANCE_BOOL") == "true"
     assert _value(workspace, 22, "ALLIANCE_BOOL") == "true"
 
     rows = read_field_rows(workspace, "alliance", "ALLIANCE_CHESTS_INT")
@@ -313,14 +310,14 @@ def test_endpoints_follow_active_program(tmp_path: Path, monkeypatch: pytest.Mon
         assert _value_profile(workspace, 21, "character_alliance_code") == "NFG"
 
         saved = client.patch(
-            "/api/profile/accounts/21/actions/alliance",
-            json={"isActive": False, "fields": {"ALLIANCE_CHESTS_INT": 11}},
+            "/api/profile/accounts/21/actions/gather",
+            json={"isActive": False, "fields": {"GATHER_MEAT_LEVEL_INT": 8}},
         )
         assert saved.status_code == 200, saved.text
         assert saved.json()["message"] == "Frostguard task settings saved."
-        assert _value(workspace, 21, "ALLIANCE_BOOL") == "false"
-        assert _value(workspace, 21, "ALLIANCE_CHESTS_INT") == "11"
-        assert _value(workspace, 22, "ALLIANCE_CHESTS_INT") == "1"
+        assert _value(workspace, 21, "GATHER_TASK_BOOL") == "false"
+        assert _value(workspace, 21, "GATHER_MEAT_LEVEL_INT") == "8"
+        assert _value(workspace, 22, "GATHER_MEAT_LEVEL_INT") is None
 
         bulk = client.patch(
             "/api/profile/action-fields/bulk",
@@ -374,6 +371,112 @@ def test_endpoints_follow_active_program(tmp_path: Path, monkeypatch: pytest.Mon
 
         names = client.get("/api/profile/accounts")
         assert names.json()["program"] == "gnbots"
+
+
+def test_profile_settings_tags_and_channel_pages(tmp_path: Path):
+    from frostguard_account_pages import account_pages
+    from frostguard_account_settings import bulk_apply_setup, list_account_actions, update_profile
+
+    workspace = tmp_path / "ws"
+    _seed(workspace)
+    conn = sqlite3.connect(workspace / "frostguard.db")
+    conn.executescript(
+        """
+        ALTER TABLE profiles ADD COLUMN reconnection_time BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE profiles ADD COLUMN priority BIGINT NOT NULL DEFAULT 50;
+        CREATE TABLE profile_tags (
+          id integer primary key,
+          color varchar(7) not null,
+          name varchar(40) not null
+        );
+        CREATE TABLE profile_tag_assignments (
+          profile_id bigint not null,
+          tag_id bigint not null
+        );
+        INSERT INTO profile_tags VALUES (1, '#388bfd', 'Farm');
+        INSERT INTO profile_tag_assignments VALUES (21, 1);
+        INSERT INTO config VALUES (20, 'true', 'GATHER_TASK_BOOL', 2, 21);
+        INSERT INTO config VALUES (21, 'true', 'GATHER_MEAT_BOOL', 2, 21);
+        INSERT INTO config VALUES (22, '9', 'GATHER_MEAT_LEVEL_INT', 2, 21);
+        INSERT INTO config VALUES (23, '', 'ACTIVE_HOURS_WEEKDAY_STRING', 2, 21);
+        INSERT INTO config VALUES (24, 'true', 'CITY_SHIELD_MAINTAIN_BOOL', 2, 21);
+            INSERT INTO config VALUES (25, 'true', 'INTEL_FC_ERA_BOOL', 2, 21);
+            INSERT INTO config VALUES (26, 'true', 'INTEL_BOOL', 2, 21);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    stable_pages = {page["id"] for page in account_pages("stable")}
+    dev_pages = {page["id"] for page in account_pages("nightly_dev")}
+    assert "city-shield" not in stable_pages
+    assert "city-shield" in dev_pages
+    assert "skip-tutorial" in stable_pages
+    assert "dummy-task" not in {page["id"] for page in account_pages("nightly_dev", bulk=True)}
+
+    detail = list_account_actions(workspace, "21", "nightly_dev")
+    page_ids = {item["id"] for item in detail["actions"]}
+    assert "city-shield" in page_ids
+    assert "account" not in page_ids
+    gather = next(item for item in detail["actions"] if item["id"] == "gather")
+    gather_keys = {field["key"] for field in gather["fields"]}
+    assert "GATHER_WOOD_BOOL" in gather_keys
+    assert "GATHER_LAST_RECALL_TIME_STRING" not in gather_keys
+    bear = next(item for item in detail["actions"] if item["id"] == "bear-trap")
+    assert any(field["key"] == "BEAR_SQUADS_ENABLED_BOOL" for field in bear["fields"])
+    assert [card["tone"] for card in bear["cards"]] == ["yellow", "yellow", "blue", "red", "blue"]
+    assert gather["cards"][0]["tone"] == "green"
+    assert gather["cards"][0]["headerToggle"] == "page"
+    shop = next(item for item in detail["actions"] if item["id"] == "alliance-shop")
+    assert shop["cards"][0]["headerToggle"] == ""
+    fishing = next(item for item in detail["actions"] if item["id"] == "fishing")
+    assert fishing["cards"][0]["headerToggle"] == ""
+    intel_cards = next(item for item in detail["actions"] if item["id"] == "intel")["cards"]
+    assert [card["pair"] for card in intel_cards] == ["", "intel-cards", "intel-cards"]
+    stable = list_account_actions(workspace, "21", "stable")
+    stable_bear = next(item for item in stable["actions"] if item["id"] == "bear-trap")
+    assert all(field["key"] != "BEAR_SQUADS_ENABLED_BOOL" for field in stable_bear["fields"])
+    assert all(card["title"] != "Build the squads for this account" for card in stable_bear["cards"])
+    intel = next(item for item in detail["actions"] if item["id"] == "intel")
+    assert all(field["key"] != "INTEL_FC_ERA_BOOL" for field in intel["fields"])
+    assert detail["profile"]["reconnectMinutes"] == 0
+    assert detail["profile"]["tags"][0]["name"] == "Farm"
+    assert detail["profile"]["activeHoursAvailable"] is True
+
+    saved = update_profile(
+        workspace,
+        "21",
+        {
+            "name": "MainA",
+            "emulator": "4",
+            "reconnectMinutes": 15,
+            "priority": 70,
+            "enabled": True,
+            "activeHoursWeekday": "08:00-23:00",
+            "activeHoursWeekend": "",
+            "tags": ["Farm", "Main"],
+            "playerId": "111",
+            "alliance": "nfg",
+            "state": "1329",
+        },
+    )
+    assert saved["instanceId"] == 4
+    assert saved["reconnectMinutes"] == 15
+    assert saved["priority"] == 70
+    assert saved["activeHoursWeekday"] == "08:00-23:00"
+    assert {tag["name"] for tag in saved["tags"]} == {"Farm", "Main"}
+
+    bulk_apply_setup(
+        workspace,
+        "gather",
+        ["21", "22"],
+        is_active=False,
+        fields={"GATHER_MEAT_BOOL": True, "GATHER_MEAT_LEVEL_INT": 7},
+        channel="nightly_dev",
+    )
+    assert _value(workspace, 21, "GATHER_TASK_BOOL") == "false"
+    assert _value(workspace, 22, "GATHER_MEAT_LEVEL_INT") == "7"
+    assert _value(workspace, 22, "GATHER_TASK_BOOL") == "false"
 
 
 def test_live_frostguard_schema_roundtrip_uses_a_copy():

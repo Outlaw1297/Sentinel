@@ -33,19 +33,25 @@ from frostguard_account_settings import (
     PROGRAM as FROSTGUARD_PROGRAM,
     FrostguardSettingsError,
     bulk_update_field as frostguard_bulk_update_field,
+    bulk_apply_setup as frostguard_bulk_apply_setup,
     list_account_actions as frostguard_list_account_actions,
     list_accounts as frostguard_list_accounts,
     list_field_catalog as frostguard_list_field_catalog,
     list_global_settings as frostguard_list_global_settings,
     list_identities as frostguard_list_identities,
+    list_tags as frostguard_list_tags,
     read_field_rows as frostguard_read_field_rows,
+    read_setup as frostguard_read_setup,
     reject_gnbots_only,
     set_account_enabled as frostguard_set_account_enabled,
     update_account_action as frostguard_update_account_action,
     update_global_setting as frostguard_update_global_setting,
     update_identities as frostguard_update_identities,
+    update_profile as frostguard_update_profile,
     workspace_for as frostguard_workspace_for,
 )
+from frostguard_account_pages import account_pages as frostguard_account_pages
+from frostguard_bridge import frostguard_channel_name
 from emulator_backend import detect_emulator_provider, get_emulator_backend
 from gnbots_cache import (
     cached_api_status,
@@ -1898,6 +1904,33 @@ class ProfileAccountActionUpdateRequest(BaseModel):
     fields: dict[str, Any] | None = None
     scheduleRules: list[Any] | None = None
     resetScheduleTimers: bool | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class FrostguardProfileUpdateRequest(BaseModel):
+    name: str | None = None
+    characterName: str | None = None
+    playerId: str | None = None
+    alliance: str | None = None
+    state: str | None = None
+    emulator: str | int | None = None
+    reconnectMinutes: int | str | None = None
+    priority: int | str | None = None
+    enabled: bool | None = None
+    activeHoursWeekday: str | None = None
+    activeHoursWeekend: str | None = None
+    tags: list[Any] | None = None
+    newTag: str | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class FrostguardBulkSetupRequest(BaseModel):
+    setup: str = Field(..., min_length=1)
+    accountIds: list[str] = Field(default_factory=list)
+    isActive: bool | None = None
+    fields: dict[str, Any] | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -4871,16 +4904,23 @@ async def list_profile_accounts() -> dict[str, Any]:
     locked = profile_edit_locked(activity)
     if _using_frostguard(config):
         try:
-            accounts = await asyncio.to_thread(frostguard_list_accounts, frostguard_workspace_for(config))
+            workspace = frostguard_workspace_for(config)
+            accounts = await asyncio.to_thread(frostguard_list_accounts, workspace)
+            tags = await asyncio.to_thread(frostguard_list_tags, workspace)
         except FrostguardSettingsError as exc:
             _raise_frostguard(exc)
         enabled_count = sum(1 for row in accounts if row.get("active"))
+        channel = frostguard_channel_name(config)
         return {
             "ok": True,
             "profile": FROSTGUARD_PROFILE_NAME,
             "program": FROSTGUARD_PROGRAM,
+            "channel": channel,
             "botActive": locked,
             "accounts": accounts,
+            "tags": tags,
+            "pages": frostguard_account_pages(channel),
+            "bulkPages": frostguard_account_pages(channel, bulk=True),
             "totalAccounts": len(accounts),
             "activeProfileAccounts": enabled_count,
             "writable": not locked,
@@ -5027,12 +5067,18 @@ async def get_profile_action_fields(
 
     if _using_frostguard(config):
         workspace = frostguard_workspace_for(config)
+        channel = frostguard_channel_name(config)
         try:
             if suffix and key:
                 payload = await asyncio.to_thread(frostguard_read_field_rows, workspace, suffix, key)
             else:
                 payload = {
-                    "actions": await asyncio.to_thread(frostguard_list_field_catalog, workspace),
+                    "actions": await asyncio.to_thread(frostguard_list_field_catalog, workspace, channel),
+                    "accounts": await asyncio.to_thread(frostguard_list_accounts, workspace),
+                    "tags": await asyncio.to_thread(frostguard_list_tags, workspace),
+                    "pages": frostguard_account_pages(channel),
+                    "bulkPages": frostguard_account_pages(channel, bulk=True),
+                    "channel": channel,
                 }
         except FrostguardSettingsError as exc:
             _raise_frostguard(exc)
@@ -5040,6 +5086,7 @@ async def get_profile_action_fields(
             "ok": True,
             "profile": FROSTGUARD_PROFILE_NAME,
             "program": FROSTGUARD_PROGRAM,
+            "channel": channel,
             "botActive": locked,
             "writable": not locked,
             **payload,
@@ -5172,6 +5219,7 @@ async def get_profile_account_actions(account_id: str) -> dict[str, Any]:
                 frostguard_list_account_actions,
                 frostguard_workspace_for(config),
                 account_id,
+                frostguard_channel_name(config),
             )
         except FrostguardSettingsError as exc:
             _raise_frostguard(exc)
@@ -5337,6 +5385,97 @@ async def remove_profile_template(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "message": f'Template "{template_title}" removed.'}
+
+
+@app.patch("/api/profile/accounts/{account_id}/profile")
+async def update_frostguard_profile(
+    account_id: str,
+    body: FrostguardProfileUpdateRequest,
+) -> dict[str, Any]:
+    if not _using_frostguard(config):
+        raise HTTPException(status_code=400, detail="Profile settings apply only while Frostguard is the active program.")
+    activity = await resolve_bot_activity(config)
+    if profile_edit_locked(activity):
+        raise HTTPException(
+            status_code=403,
+            detail=_stop_before_edit_detail(config, "profile settings"),
+        )
+    changes = {key: value for key, value in body.model_dump().items() if value is not None}
+    if not changes:
+        raise HTTPException(status_code=400, detail="No Frostguard profile settings were provided.")
+    try:
+        profile = await asyncio.to_thread(
+            frostguard_update_profile,
+            frostguard_workspace_for(config),
+            account_id,
+            changes,
+        )
+    except FrostguardSettingsError as exc:
+        _raise_frostguard(exc)
+    invalidate_dashboard_cache()
+    return {
+        "ok": True,
+        "profile": FROSTGUARD_PROFILE_NAME,
+        "program": FROSTGUARD_PROGRAM,
+        "account": profile,
+        "message": "Frostguard profile settings saved.",
+    }
+
+
+@app.get("/api/profile/accounts/{account_id}/setup/{setup}")
+async def get_frostguard_setup(account_id: str, setup: str) -> dict[str, Any]:
+    if not _using_frostguard(config):
+        raise HTTPException(status_code=400, detail="Task setup applies only while Frostguard is the active program.")
+    activity = await resolve_bot_activity(config)
+    writable = not profile_edit_locked(activity)
+    try:
+        action = await asyncio.to_thread(
+            frostguard_read_setup,
+            frostguard_workspace_for(config),
+            account_id,
+            setup,
+            frostguard_channel_name(config),
+        )
+    except FrostguardSettingsError as exc:
+        _raise_frostguard(exc)
+    return {
+        "ok": True,
+        "program": FROSTGUARD_PROGRAM,
+        "channel": frostguard_channel_name(config),
+        "action": action,
+        "writable": writable,
+    }
+
+
+@app.patch("/api/profile/task-setup/bulk")
+async def update_frostguard_setup_bulk(body: FrostguardBulkSetupRequest) -> dict[str, Any]:
+    if not _using_frostguard(config):
+        raise HTTPException(status_code=400, detail="Bulk task edit applies only while Frostguard is the active program.")
+    activity = await resolve_bot_activity(config)
+    if profile_edit_locked(activity):
+        raise HTTPException(
+            status_code=403,
+            detail=_stop_before_edit_detail(config, "task settings"),
+        )
+    try:
+        payload = await asyncio.to_thread(
+            frostguard_bulk_apply_setup,
+            frostguard_workspace_for(config),
+            body.setup,
+            body.accountIds,
+            is_active=body.isActive,
+            fields=body.fields,
+            channel=frostguard_channel_name(config),
+        )
+    except FrostguardSettingsError as exc:
+        _raise_frostguard(exc)
+    invalidate_dashboard_cache()
+    return {
+        "ok": True,
+        "program": FROSTGUARD_PROGRAM,
+        "message": f"Applied {body.setup} to {payload['updated']} profile(s).",
+        **payload,
+    }
 
 
 @app.patch("/api/profile/accounts/{account_id}/actions/{action_id}")

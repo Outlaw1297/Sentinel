@@ -64,6 +64,8 @@ The dashboard bot state is Open while Frostguard's window is up and Running only
 Frostguard has no GnBots-style profile. Settings tabs follow the active program:
 
 - Bot Settings edits shared workspace defaults (`config` rows with no profile), not a selected profile
+- Account Settings shows the selected channel's Frostguard pages with that tab's card headers and colors, plus Edit Profile for name, emulator, reconnect, priority, enabled, active hours, and tags
+- Bulk Actions chooses profiles, including by tag, then applies one Frostguard setup panel to the selected accounts
 - Account Names edits `profile_name`, `character_name`, `character_id`, `character_alliance_code`, and `character_server` (state)
 - Add Account creates a Frostguard account row instead of cloning a GnBots profile
 - Emulator Restore matches instances to Frostguard emulator numbers
